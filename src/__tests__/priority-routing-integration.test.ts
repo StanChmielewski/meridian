@@ -209,7 +209,7 @@ installMcpToolsMock(() => ({
   createOpencodeMcpServer: () => ({ type: "sdk", name: "opencode", instance: {} }),
 }))
 
-const { createProxyServer, clearSessionCache } = await import("../proxy/server")
+const { createProxyServer, startProxyServer, clearSessionCache } = await import("../proxy/server")
 const { resetProcessSdkSemaphoreForTests } = await import("../proxy/concurrency")
 const { resetActiveProfile } = await import("../proxy/profiles")
 const { __setFetchOAuthUsageOverride } = await import("../proxy/oauthUsage")
@@ -2308,4 +2308,219 @@ describe("keyless priority affinity", () => {
     expect(fork.status).toBe(200)
     expect(capturedEnvs.every((e) => e.includes("prof-personal"))).toBe(true)
   }, 20_000)
+})
+
+describe("priority exhaustion recheck", () => {
+  const healthy = (opts?: { profileId?: string | null }) =>
+    ({ windows: [{ type: "five_hour", utilization: opts?.profileId === "work" ? 0.1 : 1, resetsAt: Date.now() + 60 * 60_000 }], extraUsage: null, fetchedAt: Date.now() })
+  let lines: string[] = []
+  let consoleSpy: ReturnType<typeof spyOn> | undefined
+
+  beforeEach(() => {
+    resetProcessSdkSemaphoreForTests()
+    capturedEnvs = []
+    failingDirs = new Set()
+    clearSessionCache()
+    resetActiveProfile()
+    rateLimitStore.clear()
+    for (const key of ["MERIDIAN_ROUTING", "MERIDIAN_PROFILE_ORDER", "MERIDIAN_PRIORITY_FAILBACK", "MERIDIAN_PRIORITY_RECHECK_INTERVAL_MS", "CLAUDE_CONFIG_DIR"]) {
+      savedEnv[key] = process.env[key]
+    }
+    delete process.env.CLAUDE_CONFIG_DIR
+    process.env.MERIDIAN_ROUTING = "priority"
+    process.env.MERIDIAN_PROFILE_ORDER = "work,personal"
+    process.env.MERIDIAN_PRIORITY_FAILBACK = "on-exhaustion"
+    lines = []
+    consoleSpy = spyOn(console, "error").mockImplementation((...args: unknown[]) => { lines.push(args.map(String).join(" ")) })
+  })
+
+  afterEach(() => {
+    consoleSpy?.mockRestore()
+    resetProcessSdkSemaphoreForTests()
+    rateLimitStore.clear()
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k]
+      else process.env[k] = v
+    }
+  })
+
+  async function exhaustWholePool(app: TestApp): Promise<void> {
+    failingDirs.add("prof-work")
+    failingDirs.add("prof-personal")
+    expect((await post(app, {}, "pool exhausted before recheck")).status).toBe(429)
+    await Bun.sleep(20)
+    expect((await exhaustedMarks(app)).map(m => m.id).sort()).toEqual(["personal", "work"])
+    failingDirs.delete("prof-work")
+  }
+
+  it("returns a recovered profile to the pool and back to the lead without a manual clear", async () => {
+    const server = createProxyServer({ port: 0, host: "127.0.0.1", profiles: PROFILES, defaultProfile: "work" })
+    await exhaustWholePool(server.app)
+    __setFetchOAuthUsageOverride(async opts => healthy(opts))
+
+    await server.recheckExhaustedProfiles?.()
+
+    expect((await exhaustedMarks(server.app)).map(m => m.id)).toEqual(["personal"])
+    capturedEnvs = []
+    expect(await (await post(server.app, {}, "after recheck conversation")).text()).toContain("prof-work")
+    expect(capturedEnvs.every(dir => dir.includes("prof-work"))).toBe(true)
+    const log = lines.join("\n")
+    expect(log).toContain("PRIORITY recheck work result=available action=clear")
+    expect(log).toContain("PRIORITY recheck personal result=exhausted action=keep")
+    expect(log).not.toContain("PRIORITY exhaustion_cleared")
+  }, 30_000)
+
+  it("keeps the mark when the usage check throws", async () => {
+    const server = createProxyServer({ port: 0, host: "127.0.0.1", profiles: PROFILES, defaultProfile: "work" })
+    await exhaustWholePool(server.app)
+    __setFetchOAuthUsageOverride(async () => { throw new Error("upstream 503") })
+
+    await server.recheckExhaustedProfiles?.()
+
+    expect((await exhaustedMarks(server.app)).map(m => m.id).sort()).toEqual(["personal", "work"])
+    expect(lines.join("\n")).toContain("PRIORITY recheck work result=error action=keep")
+  }, 30_000)
+
+  it("keeps the mark when the usage check returns no snapshot", async () => {
+    const server = createProxyServer({ port: 0, host: "127.0.0.1", profiles: PROFILES, defaultProfile: "work" })
+    await exhaustWholePool(server.app)
+    __setFetchOAuthUsageOverride(async () => null)
+
+    await server.recheckExhaustedProfiles?.()
+
+    expect((await exhaustedMarks(server.app)).map(m => m.id).sort()).toEqual(["personal", "work"])
+    expect(lines.join("\n")).toContain("PRIORITY recheck work result=no_token action=keep")
+  }, 30_000)
+
+  it("keeps the mark when only a stale snapshot is available", async () => {
+    const server = createProxyServer({ port: 0, host: "127.0.0.1", profiles: PROFILES, defaultProfile: "work" })
+    await exhaustWholePool(server.app)
+    __setFetchOAuthUsageOverride(async opts => ({ ...healthy(opts), stale: true }))
+
+    await server.recheckExhaustedProfiles?.()
+
+    expect((await exhaustedMarks(server.app)).map(m => m.id).sort()).toEqual(["personal", "work"])
+    expect(lines.join("\n")).toContain("PRIORITY recheck work result=stale action=keep")
+  }, 30_000)
+
+  it("does not clear a subscription refusal on a healthy usage snapshot", async () => {
+    failureMessage = SUBSCRIPTION_REFUSAL
+    const server = createProxyServer({ port: 0, host: "127.0.0.1", profiles: PROFILES, defaultProfile: "work" })
+    failingDirs.add("prof-work")
+    expect((await post(server.app, {}, "subscription refused before recheck")).status).toBe(200)
+    let checks = 0
+    __setFetchOAuthUsageOverride(async opts => { checks += 1; return healthy(opts) })
+
+    await server.recheckExhaustedProfiles?.()
+
+    expect(checks).toBe(0)
+    expect((await exhaustedMarks(server.app)).map(m => m.id)).toEqual(["work"])
+    expect(lines.join("\n")).toContain("PRIORITY recheck work result=not_quota action=keep")
+  }, 30_000)
+
+  it("keeps a subscription refusal that follows a longer quota mark", async () => {
+    process.env.MERIDIAN_PRIORITY_FAILBACK = "new-conversation"
+    rateLimitStore.record("work", { status: "rejected", rateLimitType: "five_hour", utilization: 1, resetsAt: Date.now() + 60 * 60_000 })
+    const server = createProxyServer({ port: 0, host: "127.0.0.1", profiles: PROFILES, defaultProfile: "work" })
+    await exhaustWholePool(server.app)
+    failingDirs.add("prof-work")
+    failureMessage = SUBSCRIPTION_REFUSAL
+    expect((await post(server.app, {}, "subscription refused on a quota mark")).status).toBe(402)
+    __setFetchOAuthUsageOverride(async opts => healthy(opts))
+
+    await server.recheckExhaustedProfiles?.()
+
+    expect((await exhaustedMarks(server.app)).find(m => m.id === "work")?.reason).toBe("billing_error")
+    expect(lines.join("\n")).toContain("PRIORITY recheck work result=not_quota action=keep")
+  }, 30_000)
+
+  it("keeps a mark replaced while an earlier profile was being checked", async () => {
+    process.env.MERIDIAN_PRIORITY_FAILBACK = "new-conversation"
+    const server = createProxyServer({ port: 0, host: "127.0.0.1", profiles: PROFILES, defaultProfile: "work" })
+    await exhaustWholePool(server.app)
+    failingDirs.add("prof-work")
+    __setFetchOAuthUsageOverride(async opts => {
+      if (opts?.profileId === "work") {
+        await server.app.fetch(new Request("http://localhost/profiles/exhaustion/clear", {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ profile: "personal" }),
+        }))
+        failureMessage = SUBSCRIPTION_REFUSAL
+        await post(server.app, {}, "personal refused while work is checked")
+      }
+      return { windows: [{ type: "five_hour", utilization: 0.1, resetsAt: Date.now() + 60 * 60_000 }], extraUsage: null, fetchedAt: Date.now() }
+    })
+
+    await server.recheckExhaustedProfiles?.()
+
+    expect((await exhaustedMarks(server.app)).find(m => m.id === "personal")?.reason).toBe("billing_error")
+  }, 30_000)
+
+  it("keeps the mark when a window reports no utilization", async () => {
+    const server = createProxyServer({ port: 0, host: "127.0.0.1", profiles: PROFILES, defaultProfile: "work" })
+    await exhaustWholePool(server.app)
+    __setFetchOAuthUsageOverride(async () => ({ windows: [{ type: "five_hour", utilization: 0.1, resetsAt: null }, { type: "seven_day", utilization: null, resetsAt: Date.now() + 60_000 }], extraUsage: null, fetchedAt: Date.now() }))
+
+    await server.recheckExhaustedProfiles?.()
+
+    expect((await exhaustedMarks(server.app)).map(m => m.id).sort()).toEqual(["personal", "work"])
+    expect(lines.join("\n")).toContain("PRIORITY recheck work result=unknown action=keep")
+  }, 30_000)
+
+  it("shares one pending recheck between overlapping ticks", async () => {
+    const server = createProxyServer({ port: 0, host: "127.0.0.1", profiles: PROFILES, defaultProfile: "work" })
+    await exhaustWholePool(server.app)
+    let checks = 0
+    __setFetchOAuthUsageOverride(async opts => { checks += 1; await Bun.sleep(30); return healthy(opts) })
+
+    await Promise.all([server.recheckExhaustedProfiles?.(), server.recheckExhaustedProfiles?.()])
+
+    expect(checks).toBe(2)
+  }, 30_000)
+
+  it("stops clearing once the proxy starts draining", async () => {
+    const server = createProxyServer({ port: 0, host: "127.0.0.1", profiles: PROFILES, defaultProfile: "work" })
+    await exhaustWholePool(server.app)
+    let release = (): void => {}
+    const gate = new Promise<void>(resolve => { release = resolve })
+    __setFetchOAuthUsageOverride(async opts => { await gate; return healthy(opts) })
+
+    const sweep = server.recheckExhaustedProfiles?.()
+    server.beginDrain?.()
+    release()
+    await sweep
+
+    expect((await exhaustedMarks(server.app)).map(m => m.id).sort()).toEqual(["personal", "work"])
+  }, 30_000)
+
+  it("does not recheck when the interval is 0", async () => {
+    process.env.MERIDIAN_PRIORITY_RECHECK_INTERVAL_MS = "0"
+    const proxy = await startProxyServer({ port: 0, host: "127.0.0.1", profiles: PROFILES, defaultProfile: "work" })
+    try {
+      const address = proxy.server.address()
+      if (address === null || typeof address === "string") throw new Error("proxy did not bind a TCP port")
+      const app: TestApp = { fetch: (request: Request) => fetch(request.url.replace("http://localhost", `http://127.0.0.1:${address.port}`), request) }
+      await exhaustWholePool(app)
+      __setFetchOAuthUsageOverride(async opts => healthy(opts))
+      await Bun.sleep(300)
+      expect((await exhaustedMarks(app)).map(m => m.id).sort()).toEqual(["personal", "work"])
+    } finally {
+      await proxy.close()
+    }
+  }, 30_000)
+
+  it("runs the recheck periodically in the started proxy", async () => {
+    process.env.MERIDIAN_PRIORITY_RECHECK_INTERVAL_MS = "50"
+    const proxy = await startProxyServer({ port: 0, host: "127.0.0.1", profiles: PROFILES, defaultProfile: "work" })
+    try {
+      const address = proxy.server.address()
+      if (address === null || typeof address === "string") throw new Error("proxy did not bind a TCP port")
+      const app: TestApp = { fetch: (request: Request) => fetch(request.url.replace("http://localhost", `http://127.0.0.1:${address.port}`), request) }
+      await exhaustWholePool(app)
+      __setFetchOAuthUsageOverride(async opts => healthy(opts))
+      await Bun.sleep(300)
+      expect((await exhaustedMarks(app)).map(m => m.id)).toEqual(["personal"])
+    } finally {
+      await proxy.close()
+    }
+  }, 30_000)
 })

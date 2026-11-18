@@ -165,6 +165,27 @@ describe("oauthUsage", () => {
     expect(result!.extraUsage!.currency).toBe("USD")
   })
 
+  test("uses an explicit access token instead of the credential store", async () => {
+    const seen: Array<string | null> = []
+    const fetchImpl: FetchLike = async (_input, init) => {
+      seen.push(new Headers(init?.headers).get("authorization"))
+      return new Response(JSON.stringify(SAMPLE_RESPONSE), { status: 200 })
+    }
+    const result = await fetchOAuthUsageResult({ force: true, accessToken: "setup-token", store: makeStore(null), fetchImpl })
+    expect(result.snapshot).not.toBeNull()
+    expect(seen).toEqual(["Bearer setup-token"])
+  })
+
+  test("does not refresh a rejected explicit access token", async () => {
+    let writes = 0
+    const store: CredentialStore = { ...makeStore("stored"), async write() { writes++; return true } }
+    const { fetchImpl, getCalls } = countingFetch(() => new Response("unauthorized", { status: 401 }))
+    const result = await fetchOAuthUsageResult({ force: true, accessToken: "setup-token", store, fetchImpl })
+    expect(result).toEqual({ snapshot: null, error: "upstream_error" })
+    expect(getCalls()).toBe(1)
+    expect(writes).toBe(0)
+  })
+
   test("returns null on upstream error (non-401)", async () => {
     const fetchImpl = fixedFetch(() => new Response("server boom", { status: 500 }))
     const result = await fetchOAuthUsage({ force: true, store: makeStore("t"), fetchImpl })

@@ -5,6 +5,7 @@ import { describe, test, expect, beforeEach } from "bun:test"
 import { join } from "node:path"
 import { homedir } from "node:os"
 import {
+  oauthUsageCredentials,
   resolveProfile,
   listProfiles,
   getEffectiveProfiles,
@@ -421,5 +422,22 @@ describe("resolveProfile — sticky routing (#383)", () => {
     const r = resolveProfile(undefined, undefined, undefined, opts("sess-a", "sticky"))
     expect(r.id).toBe("default")
     expect(r.env).toEqual({})
+  })
+})
+
+describe("oauthUsageCredentials", () => {
+  test("uses a setup-token profile's own token", () => {
+    const profile = resolveProfile([{ id: "work", oauthToken: "setup-token" }], undefined, "work")
+    expect(oauthUsageCredentials(profile)).toEqual({ accessToken: "setup-token" })
+  })
+
+  test("reads a claude-max profile's credentials from its config dir", () => {
+    const profile = resolveProfile([{ id: "work", claudeConfigDir: "/tmp/meridian-work" }], undefined, "work")
+    expect(oauthUsageCredentials(profile)).toEqual({ claudeConfigDir: "/tmp/meridian-work" })
+  })
+
+  test("has no usage credentials for an API-key profile", () => {
+    const profile = resolveProfile([{ id: "api", type: "api", apiKey: "k" }], undefined, "api")
+    expect(oauthUsageCredentials(profile)).toBeNull()
   })
 })

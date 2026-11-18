@@ -23,6 +23,7 @@
  */
 
 import { createHash } from "node:crypto"
+import { isQuotaRefusal } from "./errors"
 
 export type RoutingMode = "active" | "sticky" | "priority"
 export type PriorityFailbackPolicy = "new-conversation" | "next-user-turn" | "on-exhaustion"
@@ -170,16 +171,29 @@ export interface ExhaustionEntry {
  */
 export class ProfileExhaustion {
   private readonly marks = new Map<string, { until: number; reason: string }>()
+  private readonly revisions = new Map<string, number>()
   constructor(private readonly now: () => number = Date.now) {}
 
   mark(id: string, until: number, reason: string): void {
+    this.revisions.set(id, this.revision(id) + 1)
     const existing = this.marks.get(id)
-    if (existing && existing.until >= until) return
-    this.marks.set(id, { until, reason })
+    const live = existing && existing.until > this.now() ? existing : undefined
+    const kept = live && !isQuotaRefusal(live.reason) ? live.reason : reason
+    this.marks.set(id, { until: Math.max(live?.until ?? until, until), reason: kept })
   }
 
   clear(id: string): void {
     this.marks.delete(id)
+  }
+
+  revision(id: string): number {
+    return this.revisions.get(id) ?? 0
+  }
+
+  clearIfUnchanged(id: string, revision: number): boolean {
+    if (this.revision(id) !== revision || !this.marks.has(id)) return false
+    this.marks.delete(id)
+    return true
   }
 
   isExhausted(id: string): boolean {
@@ -201,6 +215,14 @@ export class ProfileExhaustion {
     }
     return out
   }
+}
+
+export type UsageVerdict = "available" | "exhausted" | "unknown"
+
+export function usageWindowsVerdict(windows: readonly { utilization: number | null }[]): UsageVerdict {
+  if (windows.some(w => w.utilization !== null && w.utilization >= 1)) return "exhausted"
+  if (windows.length === 0 || windows.some(w => w.utilization === null || !Number.isFinite(w.utilization))) return "unknown"
+  return "available"
 }
 
 /**

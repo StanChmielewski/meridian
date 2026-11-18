@@ -242,6 +242,12 @@ function buildResolvedProfile(profile: ProfileConfig): ResolvedProfile {
   return { id: profile.id, type, env }
 }
 
+export function oauthUsageCredentials(profile: ResolvedProfile): { accessToken?: string; claudeConfigDir?: string } | null {
+  if (profile.env.CLAUDE_CODE_OAUTH_TOKEN) return { accessToken: profile.env.CLAUDE_CODE_OAUTH_TOKEN }
+  if (profile.type !== "claude-max") return null
+  return { claudeConfigDir: profile.env.CLAUDE_CONFIG_DIR }
+}
+
 /**
  * Get all configured profile IDs with their types.
  */

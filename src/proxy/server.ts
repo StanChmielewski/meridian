@@ -88,7 +88,7 @@ import { runTransformHook, buildPipeline, createRequestContext } from "./transfo
 import { getAdapterTransforms } from "./transforms/registry"
 import { loadPlugins, getActiveTransforms } from "./plugins/loader"
 import type { LoadedPlugin } from "./plugins/types"
-import { resolveProfile, listProfiles, setActiveProfile, getActiveProfileId, getEffectiveProfiles, restoreActiveProfile, type ResolvedProfile } from "./profiles"
+import { resolveProfile, oauthUsageCredentials, listProfiles, setActiveProfile, getActiveProfileId, getEffectiveProfiles, restoreActiveProfile, type ResolvedProfile } from "./profiles"
 import {
   getRoutingMode,
   getPriorityFailbackPolicy,
@@ -99,7 +99,9 @@ import {
   AssignmentStore,
   resolveCooldownUntil,
   findCooldownReset,
+  usageWindowsVerdict,
   type CooldownWindow,
+  type ExhaustionEntry,
   type PriorityAssignment,
 } from "./routing"
 import {
@@ -1074,6 +1076,37 @@ export function createProxyServer(config: Partial<ProxyConfig> = {}): ProxyServe
           error: err instanceof Error ? err.message : String(err),
         })
       })
+  }
+
+  async function priorityRecheckResult(entry: ExhaustionEntry): Promise<string> {
+    if (!isQuotaRefusal(entry.reason)) return "not_quota"
+    if (!getEffectiveProfiles(finalConfig.profiles).some(p => p.id === entry.id)) return "unknown_profile"
+    const credentials = oauthUsageCredentials(resolveProfile(finalConfig.profiles, finalConfig.defaultProfile, entry.id))
+    if (!credentials) return "not_oauth"
+    try {
+      const { snapshot, error } = await fetchOAuthUsageResult({ profileId: entry.id, ...credentials, force: true })
+      if (!snapshot) return error ?? "no_snapshot"
+      if (snapshot.stale) return "stale"
+      return usageWindowsVerdict(snapshot.windows)
+    } catch {
+      return "error"
+    }
+  }
+
+  async function sweepExhaustedProfiles(): Promise<void> {
+    const checks = priorityExhaustion.snapshot().map(entry => ({ entry, revision: priorityExhaustion.revision(entry.id) }))
+    for (const { entry, revision } of checks) {
+      if (draining) return
+      const result = await priorityRecheckResult(entry)
+      const cleared = !draining && result === "available" && priorityExhaustion.clearIfUnchanged(entry.id, revision)
+      plog(`[PROXY] PRIORITY recheck ${entry.id} result=${result} action=${cleared ? "clear" : "keep"}`)
+    }
+  }
+
+  let pendingRecheck: Promise<void> | undefined
+  function recheckExhaustedProfiles(): Promise<void> {
+    pendingRecheck ??= sweepExhaustedProfiles().finally(() => { pendingRecheck = undefined })
+    return pendingRecheck
   }
 
   /** Inspect an inner response for an account-level failure without destroying
@@ -8219,6 +8252,7 @@ export function createProxyServer(config: Partial<ProxyConfig> = {}): ProxyServe
     },
     getInFlightCount: () => inFlightRequests,
     sweepSessionGc,
+    recheckExhaustedProfiles,
   }
 }
 
@@ -8295,6 +8329,7 @@ export async function startProxyServer(config: Partial<ProxyConfig> = {}): Promi
     forceAbortInFlight,
     getInFlightCount,
     sweepSessionGc,
+    recheckExhaustedProfiles,
   } = createProxyServer(config)
   if (initPlugins) await initPlugins()
 
@@ -8307,6 +8342,12 @@ export async function startProxyServer(config: Partial<ProxyConfig> = {}): Promi
     : undefined
   sessionGcInterval?.unref?.()
   if (sweepSessionGc) void sweepSessionGc()
+
+  const priorityRecheckIntervalMs = Math.max(0, envInt("PRIORITY_RECHECK_INTERVAL_MS", 180_000))
+  const priorityRecheckInterval = recheckExhaustedProfiles && priorityRecheckIntervalMs > 0
+    ? setInterval(() => { void recheckExhaustedProfiles() }, priorityRecheckIntervalMs)
+    : undefined
+  priorityRecheckInterval?.unref?.()
 
   // Cached, once a day, never on the request path. Opt out with
   // MERIDIAN_NO_UPDATE_CHECK=1. The banner below reports build-source drift
@@ -8426,6 +8467,7 @@ export async function startProxyServer(config: Partial<ProxyConfig> = {}): Promi
         clearInterval(profileTokenRefreshInterval)
         if (authKeepaliveInterval) clearInterval(authKeepaliveInterval)
         if (sessionGcInterval) clearInterval(sessionGcInterval)
+        if (priorityRecheckInterval) clearInterval(priorityRecheckInterval)
         // Refuse new work before potentially waiting for a deletion child.
         beginDrain?.()
         stopBackgroundRefresh()

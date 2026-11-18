@@ -20,6 +20,7 @@ import {
   AssignmentStore,
   resolveCooldownUntil,
   cooldownCapMs,
+  usageWindowsVerdict,
   type PriorityAssignment,
   type PriorityPromotionInput,
 } from "../proxy/routing"
@@ -221,6 +222,75 @@ describe("ProfileExhaustion tracker", () => {
     ex.mark("work", T0 + 120_000, "rate_limit_error")
     ex.mark("work", T0 + 30_000, "rate_limit_error")
     expect(ex.snapshot()[0]!.until).toBe(T0 + 120_000)
+  })
+
+  it("clears a mark only while no exhaustion event arrived since it was checked", () => {
+    const ex = new ProfileExhaustion(() => T0)
+    ex.mark("work", T0 + 60_000, "rate_limit_error")
+    const checked = ex.revision("work")
+    ex.mark("work", T0 + 60_000, "rate_limit_error")
+    expect(ex.clearIfUnchanged("work", checked)).toBe(false)
+    expect(ex.isExhausted("work")).toBe(true)
+    expect(ex.clearIfUnchanged("work", ex.revision("work"))).toBe(true)
+    expect(ex.isExhausted("work")).toBe(false)
+  })
+
+  it("does not clear a mark recreated after a clear", () => {
+    const ex = new ProfileExhaustion(() => T0)
+    ex.mark("work", T0 + 60_000, "rate_limit_error")
+    const checked = ex.revision("work")
+    ex.clear("work")
+    ex.mark("work", T0 + 60_000, "rate_limit_error")
+    expect(ex.clearIfUnchanged("work", checked)).toBe(false)
+  })
+
+  it("keeps a shorter non-quota refusal's reason on a longer quota mark", () => {
+    const ex = new ProfileExhaustion(() => T0)
+    ex.mark("work", T0 + 120_000, "rate_limit_error")
+    ex.mark("work", T0 + 30_000, "billing_error")
+    expect(ex.snapshot()).toEqual([{ id: "work", until: T0 + 120_000, reason: "billing_error" }])
+  })
+
+  it("keeps a non-quota reason when a later quota refusal extends the mark", () => {
+    const ex = new ProfileExhaustion(() => T0)
+    ex.mark("work", T0 + 30_000, "billing_error")
+    ex.mark("work", T0 + 120_000, "rate_limit_error")
+    expect(ex.snapshot()).toEqual([{ id: "work", until: T0 + 120_000, reason: "billing_error" }])
+  })
+
+  it("does not carry an expired non-quota reason into a new quota mark", () => {
+    let now = T0
+    const ex = new ProfileExhaustion(() => now)
+    ex.mark("work", T0 + 2_000, "billing_error")
+    now = T0 + 3_000
+    ex.mark("work", T0 + 10_000, "rate_limit_error")
+    expect(ex.snapshot()).toEqual([{ id: "work", until: T0 + 10_000, reason: "rate_limit_error" }])
+  })
+
+  it("does not clear on a shorter refusal arriving during the check", () => {
+    const ex = new ProfileExhaustion(() => T0)
+    ex.mark("work", T0 + 120_000, "rate_limit_error")
+    const checked = ex.revision("work")
+    ex.mark("work", T0 + 30_000, "rate_limit_error")
+    expect(ex.clearIfUnchanged("work", checked)).toBe(false)
+  })
+})
+
+describe("usageWindowsVerdict", () => {
+  it("is available when every window has known headroom", () => {
+    expect(usageWindowsVerdict([{ utilization: 0.4 }, { utilization: 0 }])).toBe("available")
+  })
+
+  it("is exhausted when any window is spent", () => {
+    expect(usageWindowsVerdict([{ utilization: null }, { utilization: 1 }])).toBe("exhausted")
+  })
+
+  it("is unknown when a window has no utilization", () => {
+    expect(usageWindowsVerdict([{ utilization: 0.4 }, { utilization: null }])).toBe("unknown")
+  })
+
+  it("is unknown without any window to judge by", () => {
+    expect(usageWindowsVerdict([])).toBe("unknown")
   })
 })
 

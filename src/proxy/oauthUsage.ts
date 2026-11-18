@@ -240,6 +240,7 @@ export interface FetchOAuthUsageOpts {
   /** Minimum per-profile cooldown after HTTP 429 (default 60s). */
   rateLimitBackoffMs?: number
   force?: boolean
+  accessToken?: string
   store?: CredentialStore
   profileId?: string | null
   claudeConfigDir?: string
@@ -358,7 +359,7 @@ async function fetchOAuthUsageImpl(opts?: FetchOAuthUsageOpts): Promise<OAuthUsa
 
   const promise = (async () => {
     try {
-      const token = await readAccessToken(store)
+      const token = opts?.accessToken ?? await readAccessToken(store)
       if (!token) {
         // This read failing intermittently (e.g. a Keychain entry racing a
         // token-refresh rewrite) was previously silent — log it so flapping
@@ -368,6 +369,10 @@ async function fetchOAuthUsageImpl(opts?: FetchOAuthUsageOpts): Promise<OAuthUsa
       }
 
       let result = await callAnthropic(token, fetchImpl)
+      if ("__status" in result && result.__status === 401 && opts?.accessToken) {
+        claudeLog("oauth_usage.upstream_error", { profile: cacheKey, status: 401 })
+        return staleOr("token_rejected", "upstream_error")
+      }
       if ("__status" in result && result.__status === 401) {
         claudeLog("oauth_usage.token_refresh_attempt", { profile: cacheKey })
         const refreshed = await refreshOAuthToken(store)
