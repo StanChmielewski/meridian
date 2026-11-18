@@ -119,6 +119,11 @@ export function retryAfterSeconds(input: RetryAfterInput): number | null {
  * Header bag to spread into a `Response`. Empty when there is nothing to say,
  * so call sites stay a single spread rather than a conditional.
  */
+export function capRetryAfterSeconds(seconds: number | null, capMs: number): number | null {
+  if (seconds === null || capMs <= 0) return seconds
+  return Math.min(seconds, Math.max(RETRY_AFTER_MIN_SECONDS, Math.ceil(capMs / 1000)))
+}
+
 export function retryAfterHeaders(seconds: number | null): Record<string, string> {
   return seconds === null ? {} : { "Retry-After": String(seconds) }
 }

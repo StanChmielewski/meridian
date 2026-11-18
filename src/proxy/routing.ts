@@ -217,6 +217,18 @@ export class ProfileExhaustion {
   }
 }
 
+export function earliestPoolReset(
+  attempted: number | null,
+  marks: readonly ExhaustionEntry[],
+  poolIds: readonly string[],
+): number | null {
+  const pool = new Set(poolIds)
+  return marks.reduce<number | null>(
+    (earliest, mark) => pool.has(mark.id) && (earliest === null || mark.until < earliest) ? mark.until : earliest,
+    attempted,
+  )
+}
+
 export type UsageVerdict = "available" | "exhausted" | "unknown"
 
 export function usageWindowsVerdict(windows: readonly { utilization: number | null }[]): UsageVerdict {

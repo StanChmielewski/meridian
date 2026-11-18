@@ -100,12 +100,14 @@ import {
   resolveCooldownUntil,
   findCooldownReset,
   usageWindowsVerdict,
+  earliestPoolReset,
   type CooldownWindow,
   type ExhaustionEntry,
   type PriorityAssignment,
 } from "./routing"
 import {
   retryAfterSeconds,
+  capRetryAfterSeconds,
   retryAfterHeaders,
   retryAfterBodyFields,
   OVERLOADED_RETRY_AFTER_SECONDS,
@@ -493,6 +495,10 @@ function buildFreshPrompt(
 // (claudeLog) and HTTP responses are unaffected. Module-scoped to match the
 // file's existing single-process session caches; createProxyServer sets it.
 let proxyLogSilent = false
+function priorityRecheckIntervalMs(): number {
+  return Math.max(0, envInt("PRIORITY_RECHECK_INTERVAL_MS", 180_000))
+}
+
 function plog(message: string): void {
   if (!proxyLogSilent) console.error(message)
 }
@@ -571,6 +577,7 @@ type PriorityDispatchOptions = {
   readonly body: any
   readonly requestMeta: RequestMeta
   readonly candidateIds: readonly string[]
+  readonly poolIds: readonly string[]
   readonly sessionKey: string | null
   readonly wantsStream: boolean
   readonly currentProfileId: string | undefined
@@ -1245,7 +1252,7 @@ export function createProxyServer(config: Partial<ProxyConfig> = {}): ProxyServe
     // When every candidate is spent, the honest wait is until the FIRST one
     // frees up, not the last one tried. Tracked across the loop so the caller's
     // Retry-After names the pool's earliest opening (#901).
-    let earliestPoolReset: number | null = null
+    let earliestAttemptReset: number | null = null
     for (const [attempt, candidate] of options.candidateIds.entries()) {
       const exposure: PriorityAttemptExposure = { committed: false }
       const priorityPublication = options.durableRoute && options.publicationTurn
@@ -1300,8 +1307,8 @@ export function createProxyServer(config: Partial<ProxyConfig> = {}): ProxyServe
         ? priorityCooldownUntil(candidate, Date.now())
         : Date.now() + PRIORITY_DEFAULT_COOLDOWN_MS
       priorityExhaustion.mark(candidate, cooldownUntil, reason)
-      if (earliestPoolReset === null || cooldownUntil < earliestPoolReset) {
-        earliestPoolReset = cooldownUntil
+      if (earliestAttemptReset === null || cooldownUntil < earliestAttemptReset) {
+        earliestAttemptReset = cooldownUntil
       }
       claudeLog("priority.exhausted", { profile: candidate, until: cooldownUntil, reason })
       plog(`[PROXY] PRIORITY exhausted ${candidate} until=${new Date(cooldownUntil).toISOString()} reason=${reason}`)
@@ -1319,7 +1326,8 @@ export function createProxyServer(config: Partial<ProxyConfig> = {}): ProxyServe
         return sniffed.response
       }
     }
-    plog(`[PROXY] PRIORITY pool_exhausted next_reset=${earliestPoolReset === null ? "unknown" : new Date(earliestPoolReset).toISOString()}`)
+    const poolReset = earliestPoolReset(earliestAttemptReset, priorityExhaustion.snapshot(), options.poolIds)
+    plog(`[PROXY] PRIORITY pool_exhausted next_reset=${poolReset === null ? "unknown" : new Date(poolReset).toISOString()}`)
     // Every candidate ended before exposure. Release the exact durable claim
     // before the client can retry; failure stays fail-closed and never advances
     // to another account or returns a retryable account-shaped response.
@@ -1335,13 +1343,13 @@ export function createProxyServer(config: Partial<ProxyConfig> = {}): ProxyServe
       })
     }
     // The wait belongs to the POOL, not to the last account tried: the caller
-    // can proceed as soon as ANY candidate frees up. `earliestPoolReset` is a
+    // can proceed as soon as ANY candidate frees up. `earliestAttemptReset` is a
     // real observed boundary when a quota refusal supplied one and the
     // conservative default otherwise, so it is always safe to say (#901).
-    const poolRetryAfter = retryAfterSeconds({
+    const poolRetryAfter = capRetryAfterSeconds(retryAfterSeconds({
       status: lastStatus,
-      resetAtMs: earliestPoolReset,
-    })
+      resetAtMs: poolReset,
+    }), priorityRecheckIntervalMs())
     return new Response(JSON.stringify(lastError), {
       status: lastStatus,
       headers: { "content-type": "application/json", ...retryAfterHeaders(poolRetryAfter) },
@@ -1839,6 +1847,7 @@ export function createProxyServer(config: Partial<ProxyConfig> = {}): ProxyServe
                 body,
                 requestMeta,
                 candidateIds: candidates,
+                poolIds: order,
                 sessionKey,
                 wantsStream: body.stream === true,
                 currentProfileId: assignedProfile,
@@ -8343,9 +8352,9 @@ export async function startProxyServer(config: Partial<ProxyConfig> = {}): Promi
   sessionGcInterval?.unref?.()
   if (sweepSessionGc) void sweepSessionGc()
 
-  const priorityRecheckIntervalMs = Math.max(0, envInt("PRIORITY_RECHECK_INTERVAL_MS", 180_000))
-  const priorityRecheckInterval = recheckExhaustedProfiles && priorityRecheckIntervalMs > 0
-    ? setInterval(() => { void recheckExhaustedProfiles() }, priorityRecheckIntervalMs)
+  const recheckIntervalMs = priorityRecheckIntervalMs()
+  const priorityRecheckInterval = recheckExhaustedProfiles && recheckIntervalMs > 0
+    ? setInterval(() => { void recheckExhaustedProfiles() }, recheckIntervalMs)
     : undefined
   priorityRecheckInterval?.unref?.()
 

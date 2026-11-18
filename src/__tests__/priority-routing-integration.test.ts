@@ -2508,6 +2508,59 @@ describe("priority exhaustion recheck", () => {
     }
   }, 30_000)
 
+  async function exhaustPoolBehindEarlierFallbackReset(app: TestApp, fallbackResetMs: number): Promise<Response> {
+    process.env.MERIDIAN_PRIORITY_FAILBACK = "new-conversation"
+    rateLimitStore.record("work", { status: "rejected", rateLimitType: "five_hour", utilization: 1, resetsAt: Date.now() + 4 * 60 * 60_000 })
+    rateLimitStore.record("personal", { status: "rejected", rateLimitType: "five_hour", utilization: 1, resetsAt: Date.now() + fallbackResetMs })
+    process.env.MERIDIAN_PROFILE_ORDER = "personal,work"
+    failingDirs.add("prof-personal")
+    expect((await post(app, {}, "personal spent first")).status).toBe(200)
+    process.env.MERIDIAN_PROFILE_ORDER = "work,personal"
+    failingDirs.add("prof-work")
+    capturedEnvs = []
+    const res = await post(app, {}, "work spent with personal skipped")
+    expect(res.status).toBe(429)
+    expect(capturedEnvs.every(dir => dir.includes("prof-work"))).toBe(true)
+    return res
+  }
+
+  it("caps the pool_exhausted Retry-After at the default recheck interval", async () => {
+    process.env.MERIDIAN_PRIORITY_FAILBACK = "new-conversation"
+    rateLimitStore.record("work", { status: "rejected", rateLimitType: "five_hour", utilization: 1, resetsAt: Date.now() + 4 * 60 * 60_000 })
+    rateLimitStore.record("personal", { status: "rejected", rateLimitType: "five_hour", utilization: 1, resetsAt: Date.now() + 4 * 60 * 60_000 })
+    failingDirs.add("prof-work")
+    failingDirs.add("prof-personal")
+    const res = await post(createTestApp(), {}, "pool spent for hours")
+    expect(res.status).toBe(429)
+    const retryAfter = Number(res.headers.get("retry-after"))
+    expect(retryAfter).toBeGreaterThan(0)
+    expect(retryAfter).toBeLessThanOrEqual(180)
+  }, 30_000)
+
+  it("keeps today's pool_exhausted Retry-After when the recheck is disabled", async () => {
+    process.env.MERIDIAN_PRIORITY_RECHECK_INTERVAL_MS = "0"
+    process.env.MERIDIAN_PRIORITY_FAILBACK = "new-conversation"
+    rateLimitStore.record("work", { status: "rejected", rateLimitType: "five_hour", utilization: 1, resetsAt: Date.now() + 4 * 60 * 60_000 })
+    rateLimitStore.record("personal", { status: "rejected", rateLimitType: "five_hour", utilization: 1, resetsAt: Date.now() + 4 * 60 * 60_000 })
+    failingDirs.add("prof-work")
+    failingDirs.add("prof-personal")
+    const res = await post(createTestApp(), {}, "pool spent for hours without recheck")
+    expect(Number(res.headers.get("retry-after"))).toBeGreaterThan(3 * 60 * 60)
+  }, 30_000)
+
+  it("counts a profile skipped as already exhausted in the pool Retry-After", async () => {
+    process.env.MERIDIAN_PRIORITY_RECHECK_INTERVAL_MS = "0"
+    const res = await exhaustPoolBehindEarlierFallbackReset(createTestApp(), 90_000)
+    const retryAfter = Number(res.headers.get("retry-after"))
+    expect(retryAfter).toBeGreaterThan(60)
+    expect(retryAfter).toBeLessThanOrEqual(90)
+  }, 30_000)
+
+  it("prefers a skipped profile's reset when it is sooner than the recheck interval", async () => {
+    const res = await exhaustPoolBehindEarlierFallbackReset(createTestApp(), 90_000)
+    expect(Number(res.headers.get("retry-after"))).toBeLessThanOrEqual(90)
+  }, 30_000)
+
   it("runs the recheck periodically in the started proxy", async () => {
     process.env.MERIDIAN_PRIORITY_RECHECK_INTERVAL_MS = "50"
     const proxy = await startProxyServer({ port: 0, host: "127.0.0.1", profiles: PROFILES, defaultProfile: "work" })

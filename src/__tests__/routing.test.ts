@@ -21,6 +21,7 @@ import {
   resolveCooldownUntil,
   cooldownCapMs,
   usageWindowsVerdict,
+  earliestPoolReset,
   type PriorityAssignment,
   type PriorityPromotionInput,
 } from "../proxy/routing"
@@ -471,5 +472,29 @@ describe("resolveCooldownUntil (#790)", () => {
       { type: "seven_day_fable", resetsAt: NOW + 3 * DAY, exhausted: true },
     ], NOW, DEFAULT_MS)
     expect(until).toBe(NOW + DEFAULT_MS)
+  })
+})
+
+describe("earliestPoolReset", () => {
+  const marks = [
+    { id: "work", until: 14_400_000, reason: "rate_limit_error" },
+    { id: "personal", until: 90_000, reason: "rate_limit_error" },
+    { id: "removed", until: 30_000, reason: "rate_limit_error" },
+  ]
+
+  it("counts a skipped pool member's earlier reset", () => {
+    expect(earliestPoolReset(14_400_000, marks, ["work", "personal"])).toBe(90_000)
+  })
+
+  it("ignores marks of profiles outside the pool", () => {
+    expect(earliestPoolReset(14_400_000, marks, ["work"])).toBe(14_400_000)
+  })
+
+  it("uses the pool marks when no attempt produced a reset", () => {
+    expect(earliestPoolReset(null, marks, ["work"])).toBe(14_400_000)
+  })
+
+  it("stays unknown without any reset", () => {
+    expect(earliestPoolReset(null, [], ["work"])).toBeNull()
   })
 })

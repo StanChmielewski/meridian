@@ -3,6 +3,7 @@
  */
 import { describe, it, expect } from "bun:test"
 import {
+  capRetryAfterSeconds,
   parseRetryAfterMs,
   extractRetryAfterSeconds,
   retryAfterSeconds,
@@ -140,5 +141,27 @@ describe("header and body helpers", () => {
   it("emit the same number on both channels", () => {
     expect(retryAfterHeaders(30)).toEqual({ "Retry-After": "30" })
     expect(retryAfterBodyFields(30)).toEqual({ retry_after: 30 })
+  })
+})
+
+describe("capRetryAfterSeconds", () => {
+  it("caps a longer hint at the interval", () => {
+    expect(capRetryAfterSeconds(14_400, 180_000)).toBe(180)
+  })
+
+  it("keeps a shorter hint", () => {
+    expect(capRetryAfterSeconds(90, 180_000)).toBe(90)
+  })
+
+  it("rounds a sub-second interval up to one second", () => {
+    expect(capRetryAfterSeconds(14_400, 50)).toBe(1)
+  })
+
+  it("leaves the hint alone when the interval is disabled", () => {
+    expect(capRetryAfterSeconds(14_400, 0)).toBe(14_400)
+  })
+
+  it("leaves an absent hint absent", () => {
+    expect(capRetryAfterSeconds(null, 180_000)).toBeNull()
   })
 })
