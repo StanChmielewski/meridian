@@ -31,8 +31,17 @@ export interface RequestMetric {
   /** Original model string from the client request (e.g. "claude-sonnet-4-6-20250312") */
   requestModel?: string
 
+  /** Profile that served the request (multi-account); absent on early
+   *  parse-error records where profile resolution never ran. */
+  profileId?: string
+
   /** Streaming or non-streaming */
   mode: "stream" | "non-stream"
+
+  /** Envelope-integrity violations detected on this response (dangling_block,
+   *  undelivered_tool_use, empty_tool_input). Absent when the envelope was
+   *  clean — the overwhelmingly common case. See proxy/envelopeIntegrity.ts. */
+  envelopeViolations?: string[]
 
   /** Whether the request used session resume */
   isResume: boolean
@@ -74,6 +83,12 @@ export interface RequestMetric {
 
   /** Time spent waiting in the concurrency queue (ms) */
   queueWaitMs: number
+
+  /** Time spent waiting for the logical Session turn lease (ms). */
+  sessionQueueWaitMs?: number
+
+  /** Cumulative time spent waiting for SDK query permits across attempts (ms). */
+  sdkQueueWaitMs?: number
 
   /** Time spent in proxy processing before SDK call — request parsing,
    *  session lookup, prompt building (ms). If this is high, the proxy
@@ -124,6 +139,31 @@ export interface PhaseTiming {
   avg: number
 }
 
+/** Per-model token totals and estimated cost at static API list prices. */
+export interface ModelCostBreakdown {
+  requests: number
+  inputTokens: number
+  outputTokens: number
+  cacheReadTokens: number
+  cacheCreationTokens: number
+  /** Estimated USD for this model's requests; null when the model has no pricing entry */
+  estimatedUsd: number | null
+}
+
+/** Aggregate cost estimate across a window. Estimates only: Claude Max
+ *  usage is covered by the subscription; this is the equivalent API cost. */
+export interface CostEstimate {
+  /** Sum across all priced models (unpriced models excluded) */
+  totalUsd: number
+  /** Keyed by requestModel || model, matching TelemetrySummary.byModel */
+  byModel: Record<string, ModelCostBreakdown>
+  /** Requests whose model had no pricing entry, excluded from totalUsd */
+  unpricedRequestCount: number
+  /** Per-profile rollup (multi-account): estimated USD + request count.
+   *  Keyed by RequestMetric.profileId, "default" when absent. */
+  byProfile: Record<string, { requests: number; estimatedUsd: number }>
+}
+
 export interface TelemetrySummary {
   /** Time window these stats cover */
   windowMs: number
@@ -131,11 +171,16 @@ export interface TelemetrySummary {
   totalRequests: number
   /** Requests that returned an error */
   errorCount: number
+  /** Total envelope-integrity violations across the window (dangling blocks,
+   *  undelivered tool calls, empty required inputs). 0 = wire contract clean. */
+  envelopeViolationCount: number
   /** Requests per minute */
   requestsPerMinute: number
 
   /** Timing breakdowns by phase */
   queueWait: PhaseTiming
+  sessionQueueWait: PhaseTiming
+  sdkQueueWait: PhaseTiming
   proxyOverhead: PhaseTiming
   ttfb: PhaseTiming
   upstreamDuration: PhaseTiming
@@ -156,6 +201,26 @@ export interface TelemetrySummary {
     /** Requests where cache hit rate was 0 despite being a resume */
     cacheMissOnResumeCount: number
   }
+
+  /** Estimated cost of the window's usage at static API list prices */
+  costEstimate: CostEstimate
+}
+
+/**
+ * Live parent→child cancellation counters, mirrored from
+ * `proxy/sessionTree.ts` onto `GET /telemetry/summary`.
+ *
+ * Gauges (`tracked`, `linked`) are instantaneous; counts (`propagations`,
+ * `cancelledDescendants`) are cumulative since proxy start, so they are NOT
+ * scoped to the summary's time window. Orphaned subagents were previously
+ * invisible — a nonzero `cancelledDescendants` is the proof teardown reached
+ * them.
+ */
+export interface SessionTreeSummary {
+  tracked: number
+  linked: number
+  propagations: number
+  cancelledDescendants: number
 }
 
 /** Storage backend for request metrics. */

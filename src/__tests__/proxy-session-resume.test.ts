@@ -11,6 +11,9 @@
  */
 
 import { describe, it, expect, mock, beforeEach } from "bun:test"
+import { installSdkMock } from "./sdkMock"
+import { installLoggerMock } from "./loggerMock"
+import { installMcpToolsMock } from "./mcpToolsMock"
 import {
   assistantMessage,
   messageStart,
@@ -19,24 +22,26 @@ import {
   blockStop,
   messageDelta,
   messageStop,
+  resolveMockSdkSessionId,
 } from "./helpers"
 
 // --- Capture SDK calls ---
 let mockMessages: any[] = []
 let capturedQueryParams: any = null
 let queryCallCount = 0
+let firstCallerSelectedSessionId: string | undefined
 
-// Simulate SDK returning a session_id in messages
-const MOCK_SDK_SESSION = "sdk-session-abc123"
-
-mock.module("@anthropic-ai/claude-agent-sdk", () => ({
+installSdkMock(() => ({
   query: (params: any) => {
     capturedQueryParams = params
     queryCallCount++
+    const sessionId = resolveMockSdkSessionId(params.options)
+    if (typeof sessionId !== "string") throw new Error("Expected Meridian to select or resume an SDK session ID")
+    if (queryCallCount === 1) firstCallerSelectedSessionId = sessionId
     return (async function* () {
       for (const msg of mockMessages) {
-        // Inject session_id into messages (like the real SDK does)
-        yield { ...msg, session_id: MOCK_SDK_SESSION }
+        // The real SDK honors the caller-selected ID for a fresh session.
+        yield { ...msg, session_id: sessionId }
       }
     })()
   },
@@ -46,21 +51,22 @@ mock.module("@anthropic-ai/claude-agent-sdk", () => ({
     instance: {},
   }),
   tool: () => ({}),
-}))
+}), "proxy-session-resume.test.ts")
 
-mock.module("../logger", () => ({
+installLoggerMock(() => ({
   claudeLog: () => {},
   withClaudeLogContext: (_ctx: any, fn: any) => fn(),
 }))
 
-mock.module("../mcpTools", () => ({
+installMcpToolsMock(() => ({
   createOpencodeMcpServer: () => ({ type: "sdk", name: "opencode", instance: {} }),
 }))
 
 const { createProxyServer, clearSessionCache } = await import("../proxy/server")
+const { storeSession } = await import("../proxy/session/cache")
 
 function createTestApp() {
-  const { app } = createProxyServer({ port: 0, host: "127.0.0.1" })
+  const { app } = createProxyServer({ port: 0, host: "127.0.0.1", silent: true })
   return app
 }
 
@@ -88,6 +94,30 @@ async function readStreamFull(response: Response): Promise<string> {
   return result
 }
 
+function buildStaleSessionFixture() {
+  const cached = Array.from({ length: 515 }, (_, i) => ({
+    role: i % 2 === 0 ? "user" : "assistant",
+    content: `cached message ${i}`,
+  }))
+  const incoming = [
+    ...cached.slice(0, 514),
+    { role: "user", content: "cached boundary rewritten by the client" },
+    ...Array.from({ length: 212 }, (_, i) => {
+      const messageIndex = i + 515
+      let content = `new message ${messageIndex}`
+      if (messageIndex === 600) content = "WINDOWS MAXWELL CSV SENTINEL"
+      if (messageIndex === 601) content = "ASSISTANT ANALYSIS SENTINEL"
+      if (messageIndex === 726) content = "What did we find in the exported results?"
+      return {
+        role: messageIndex % 2 === 0 ? "user" : "assistant",
+        content,
+      }
+    }),
+  ]
+
+  return { cached, incoming }
+}
+
 // ============================================================
 // SESSION TRACKING
 // ============================================================
@@ -100,6 +130,7 @@ describe("Session resume: session ID tracking", () => {
     clearSessionCache()
     capturedQueryParams = null
     queryCallCount = 0
+    firstCallerSelectedSessionId = undefined
   })
 
   it("should return X-Claude-Session-ID header in response", async () => {
@@ -112,10 +143,10 @@ describe("Session resume: session ID tracking", () => {
     })
 
     const sessionHeader = response.headers.get("x-claude-session-id")
-    expect(sessionHeader).toBeTruthy()
+    expect(sessionHeader).toBe(capturedQueryParams.options.sessionId)
   })
 
-  it("should return X-Claude-Session-ID in streaming response", async () => {
+  it("omits a speculative X-Claude-Session-ID from streaming responses", async () => {
     mockMessages = [
       messageStart(),
       textBlockStart(0),
@@ -134,8 +165,9 @@ describe("Session resume: session ID tracking", () => {
     })
 
     const sessionHeader = response.headers.get("x-claude-session-id")
-    expect(sessionHeader).toBeTruthy()
-    await readStreamFull(response) // consume
+    await readStreamFull(response) // consume so the lazy SDK query is captured
+    expect(capturedQueryParams.options.sessionId).toMatch(/^[0-9a-f-]{36}$/)
+    expect(sessionHeader).toBeNull()
   })
 
   it("should use resume option on follow-up requests with same session", async () => {
@@ -150,7 +182,8 @@ describe("Session resume: session ID tracking", () => {
     }, { "x-opencode-session": "oc-session-1" })
     await r1.json()
 
-    const firstCallParams = { ...capturedQueryParams }
+    const firstCallSessionId = capturedQueryParams.options.sessionId
+    expect(firstCallSessionId).toBe(firstCallerSelectedSessionId)
 
     // Second request — same session, should resume
     mockMessages = [
@@ -169,8 +202,8 @@ describe("Session resume: session ID tracking", () => {
     }, { "x-opencode-session": "oc-session-1" })
     await r2.json()
 
-    // Second call should have resume option set
-    expect(capturedQueryParams.options.resume).toBe(MOCK_SDK_SESSION)
+    // Second call should resume the exact ID Meridian selected for the first call.
+    expect(capturedQueryParams.options.resume).toBe(firstCallSessionId)
   })
 
   it("should NOT resume for a different session ID", async () => {
@@ -199,6 +232,47 @@ describe("Session resume: session ID tracking", () => {
     // Should NOT have resume set (different session)
     expect(capturedQueryParams.options.resume).toBeUndefined()
   })
+
+  it("resumes Claude Code after a tool_result using metadata session ID", async () => {
+    const app = createTestApp()
+    const metadata = {
+      user_id: JSON.stringify({
+        device_id: "device-1",
+        account_uuid: "",
+        session_id: "claude-code-session-1",
+      }),
+    }
+    const headers = { "user-agent": "claude-cli/2.1.207" }
+
+    await (await post(app, {
+      model: "claude-sonnet-4-6",
+      max_tokens: 1024,
+      stream: false,
+      metadata,
+      messages: [{ role: "user", content: "Run the tests" }],
+    }, headers)).json()
+
+    mockMessages = [assistantMessage([{ type: "text", text: "The test failed." }])]
+    await (await post(app, {
+      model: "claude-sonnet-4-6",
+      max_tokens: 1024,
+      stream: false,
+      metadata,
+      messages: [
+        { role: "user", content: "Run the tests" },
+        {
+          role: "assistant",
+          content: [{ type: "tool_use", id: "toolu_1", name: "Bash", input: { command: "npm test" } }],
+        },
+        {
+          role: "user",
+          content: [{ type: "tool_result", tool_use_id: "toolu_1", content: "Exit code 1" }],
+        },
+      ],
+    }, headers)).json()
+
+    expect(capturedQueryParams.options.resume).toBe(firstCallerSelectedSessionId)
+  })
 })
 
 // ============================================================
@@ -213,6 +287,7 @@ describe("Session resume: fingerprint fallback", () => {
     clearSessionCache()
     capturedQueryParams = null
     queryCallCount = 0
+    firstCallerSelectedSessionId = undefined
   })
 
   it("should resume via fingerprint when no session header is present", async () => {
@@ -242,7 +317,38 @@ describe("Session resume: fingerprint fallback", () => {
       ],
     })).json()
 
-    expect(capturedQueryParams.options.resume).toBe(MOCK_SDK_SESSION)
+    expect(capturedQueryParams.options.resume).toBe(firstCallerSelectedSessionId)
+  })
+
+  it("keeps Claude Code fingerprint resume for tool_result without metadata", async () => {
+    const app = createTestApp()
+    const headers = { "user-agent": "claude-cli/2.1.207" }
+
+    await (await post(app, {
+      model: "claude-sonnet-4-6",
+      max_tokens: 1024,
+      stream: false,
+      messages: [{ role: "user", content: "Check the build" }],
+    }, headers)).json()
+
+    await (await post(app, {
+      model: "claude-sonnet-4-6",
+      max_tokens: 1024,
+      stream: false,
+      messages: [
+        { role: "user", content: "Check the build" },
+        {
+          role: "assistant",
+          content: [{ type: "tool_use", id: "toolu_2", name: "Bash", input: { command: "npm run build" } }],
+        },
+        {
+          role: "user",
+          content: [{ type: "tool_result", tool_use_id: "toolu_2", content: "Build complete" }],
+        },
+      ],
+    }, headers)).json()
+
+    expect(capturedQueryParams.options.resume).toBe(firstCallerSelectedSessionId)
   })
 
   it("should NOT resume when first user message is different", async () => {
@@ -284,6 +390,7 @@ describe("Session resume: only send last user message on resume", () => {
     clearSessionCache()
     capturedQueryParams = null
     queryCallCount = 0
+    firstCallerSelectedSessionId = undefined
   })
 
   it("should send only the last user message when resuming", async () => {
@@ -351,7 +458,7 @@ describe("Session resume: only send last user message on resume", () => {
     }, { "x-opencode-session": "oc-stream-resume" })
 
     await readStreamFull(r2)
-    expect(capturedQueryParams.options.resume).toBe(MOCK_SDK_SESSION)
+    expect(capturedQueryParams.options.resume).toBe(firstCallerSelectedSessionId)
     expect(capturedQueryParams.prompt).toContain("Continue please")
     expect(capturedQueryParams.prompt).not.toContain("Start conversation")
   })
@@ -374,5 +481,82 @@ describe("Session resume: only send last user message on resume", () => {
     expect(capturedQueryParams.prompt).toContain("First message")
     expect(capturedQueryParams.prompt).toContain("Second message")
     expect(capturedQueryParams.options.resume).toBeUndefined()
+  })
+})
+
+describe("Session resume: stale cross-node history", () => {
+  beforeEach(() => {
+    mockMessages = [assistantMessage([{ type: "text", text: "Recovered" }])]
+    clearSessionCache()
+    capturedQueryParams = null
+    queryCallCount = 0
+    firstCallerSelectedSessionId = undefined
+  })
+
+  it("fresh-replays all 727 messages when only 514/515 cached messages match", async () => {
+    const app = createTestApp()
+    const { cached, incoming } = buildStaleSessionFixture()
+    storeSession("oc-stale-nonstream", cached, "sdk-stale-nonstream")
+
+    const response = await post(app, {
+      model: "claude-sonnet-4-5",
+      max_tokens: 1024,
+      stream: false,
+      messages: incoming,
+    }, { "x-opencode-session": "oc-stale-nonstream" })
+    await response.json()
+
+    expect(cached).toHaveLength(515)
+    expect(incoming).toHaveLength(727)
+    expect(capturedQueryParams.options.resume).toBeUndefined()
+    expect(capturedQueryParams.prompt).toContain("<conversation_history>")
+    expect(capturedQueryParams.prompt).toContain("WINDOWS MAXWELL CSV SENTINEL")
+    expect(capturedQueryParams.prompt).toContain("ASSISTANT ANALYSIS SENTINEL")
+    expect(capturedQueryParams.prompt.trimEnd()).toEndWith("What did we find in the exported results?")
+
+    capturedQueryParams = null
+    const followUp = await post(app, {
+      model: "claude-sonnet-4-5",
+      max_tokens: 1024,
+      stream: false,
+      messages: [
+        ...incoming,
+        { role: "assistant", content: "Recovered" },
+        { role: "user", content: "Continue after recovery" },
+      ],
+    }, { "x-opencode-session": "oc-stale-nonstream" })
+    await followUp.json()
+
+    expect(capturedQueryParams.options.resume).toBe(firstCallerSelectedSessionId)
+    expect(capturedQueryParams.prompt).toContain("Continue after recovery")
+    expect(capturedQueryParams.prompt).not.toContain("WINDOWS MAXWELL CSV SENTINEL")
+  })
+
+  it("uses the same full replay fallback for streaming requests", async () => {
+    const app = createTestApp()
+    const { cached, incoming } = buildStaleSessionFixture()
+    storeSession("oc-stale-stream", cached, "sdk-stale-stream")
+    mockMessages = [
+      messageStart(),
+      textBlockStart(0),
+      textDelta(0, "Recovered"),
+      blockStop(0),
+      messageDelta("end_turn"),
+      messageStop(),
+    ]
+
+    const response = await post(app, {
+      model: "claude-sonnet-4-5",
+      max_tokens: 1024,
+      stream: true,
+      messages: incoming,
+    }, { "x-opencode-session": "oc-stale-stream" })
+    await readStreamFull(response)
+
+    expect(capturedQueryParams.options.resume).toBeUndefined()
+    expect(capturedQueryParams.prompt).toContain("<conversation_history>")
+    expect(capturedQueryParams.prompt).toContain("WINDOWS MAXWELL CSV SENTINEL")
+    expect(capturedQueryParams.prompt).toContain("ASSISTANT ANALYSIS SENTINEL")
+    expect(capturedQueryParams.prompt.trimEnd()).toEndWith("What did we find in the exported results?")
   })
 })

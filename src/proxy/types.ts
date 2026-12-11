@@ -17,6 +17,22 @@ export interface ProxyConfig {
   pluginDir?: string
   /** Plugin config file path. Defaults to ~/.config/meridian/plugins.json. */
   pluginConfigPath?: string
+  /**
+   * Install process-level uncaughtException/unhandledRejection handlers that
+   * log and swallow socket-level errors (EPIPE, ECONNRESET, etc.) instead of
+   * crashing the host process. Defaults to false to preserve any handlers a
+   * library consumer has already installed; the bundled CLI passes `true`.
+   */
+  installProcessErrorHandlers?: boolean
+  /**
+   * Cap concurrent SDK subprocess spawns for THIS instance only. Left unset
+   * (the default), instances share one process-wide budget from
+   * `MERIDIAN_MAX_CONCURRENT` — spawning many subprocesses at once is what
+   * exhausts the host, and that limit is a property of the process, not of any
+   * one proxy. Set this only when an embedder deliberately wants an isolated
+   * budget per instance.
+   */
+  maxConcurrent?: number
 }
 
 export interface ProxyInstance {
@@ -36,6 +52,19 @@ export interface ProxyServer {
   config: ProxyConfig
   /** Load plugins from disk and wire them into the request pipeline */
   initPlugins?(): Promise<void>
+  /**
+   * Stop admitting new `/v1/messages` requests (fast-fails with 503) and
+   * report `/health` as `draining`. Used by `startProxyServer`'s `close()`
+   * to drain in-flight requests before the HTTP server actually shuts down.
+   */
+  beginDrain?(): void
+  /** Revoke durable writes and abort work that outlived the shutdown grace. */
+  forceAbortInFlight?(): void
+  /** Count of requests admitted past the draining gate that haven't finished yet. */
+  getInFlightCount?(): number
+  /** Run one fail-closed transcript maintenance sweep. */
+  sweepSessionGc?(): Promise<void>
+  recheckExhaustedProfiles?(): Promise<void>
 }
 
 export const DEFAULT_PROXY_CONFIG: ProxyConfig = {
@@ -43,7 +72,9 @@ export const DEFAULT_PROXY_CONFIG: ProxyConfig = {
   host: "127.0.0.1",
   debug: (process.env.MERIDIAN_DEBUG ?? process.env.CLAUDE_PROXY_DEBUG) === "1",
   idleTimeoutSeconds: 120,
-  silent: false,
+  // Suppress routine [PROXY] operational stderr (for embedded/TUI hosts like
+  // opencode-with-claude). Off by default so standalone runs keep full logging.
+  silent: (process.env.MERIDIAN_SILENT ?? process.env.CLAUDE_PROXY_SILENT) === "1",
   profiles: undefined,
   defaultProfile: undefined,
   version: undefined,

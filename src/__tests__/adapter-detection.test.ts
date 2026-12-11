@@ -14,6 +14,7 @@ import { piAdapter } from "../proxy/adapters/pi"
 import { passthroughAdapter } from "../proxy/adapters/passthrough"
 import { forgeCodeAdapter } from "../proxy/adapters/forgecode"
 import { claudeCodeAdapter } from "../proxy/adapters/claudecode"
+import { jcodeAdapter } from "../proxy/adapters/jcode"
 
 function makeContext(userAgent: string, extraHeaders?: Record<string, string>): any {
   const allHeaders: Record<string, string> = {}
@@ -153,6 +154,31 @@ describe("detectAdapter — claude-cli + MERIDIAN_DEFAULT_AGENT tiebreaker", () 
   })
 })
 
+describe("detectAdapter — Jcode detection", () => {
+  it("accepts an explicit Jcode adapter override", () => {
+    expect(detectAdapter(makeContext("", { "x-meridian-agent": "jcode" }))).toBe(jcodeAdapter)
+  })
+
+  it("detects Jcode only when its User-Agent has a valid session header", () => {
+    expect(detectAdapter(makeContext("jcode/0.1.0", {
+      "x-jcode-session": "session_local_123",
+    }))).toBe(jcodeAdapter)
+  })
+
+  it("does not activate Jcode behavior without a valid session header", () => {
+    expect(detectAdapter(makeContext("jcode/0.1.0"))).toBe(openCodeAdapter)
+    expect(detectAdapter(makeContext("jcode/0.1.0", {
+      "x-jcode-session": "bad session",
+    }))).toBe(openCodeAdapter)
+  })
+
+  it("does not let the session header override another identified client", () => {
+    expect(detectAdapter(makeContext("factory-cli/1.0.0", {
+      "x-jcode-session": "session_local_123",
+    }))).toBe(droidAdapter)
+  })
+})
+
 describe("detectAdapter — OpenCode fallback", () => {
   it("returns openCodeAdapter for empty User-Agent", () => {
     const adapter = detectAdapter(makeContext(""))
@@ -258,8 +284,47 @@ describe("detectAdapter — OpenCode detection", () => {
     expect(adapter.name).toBe("opencode")
   })
 
-  it("returns openCodeAdapter when x-session-affinity is present", () => {
+  it("returns openCodeAdapter when x-session-affinity is present and nothing else identifies the client", () => {
     const adapter = detectAdapter(makeContext("", { "x-session-affinity": "ses_2a50aeb32ffe" }))
+    expect(adapter).toBe(openCodeAdapter)
+  })
+
+  it("does NOT let x-session-affinity override a Crush User-Agent", () => {
+    // Crush 0.87 sends x-session-affinity + x-session-id alongside its own
+    // User-Agent. While the affinity header was checked ahead of the UA chain,
+    // every Crush request resolved to the OpenCode adapter, silently swapping
+    // in OpenCode's transforms, tool config and session semantics.
+    // Header set captured from a real crush 0.87.0 request.
+    const adapter = detectAdapter(makeContext("Charm-Crush/v0.87.0 (https://charm.land/crush)", {
+      "x-session-affinity": "eee42bf262921f57",
+      "x-session-id": "eee42bf262921f57",
+    }))
+    expect(adapter).toBe(crushAdapter)
+    expect(adapter.name).toBe("crush")
+  })
+
+  it("does NOT let x-session-affinity override a droid User-Agent", () => {
+    const adapter = detectAdapter(makeContext("factory-cli/1.0.0", {
+      "x-session-affinity": "aff-1",
+    }))
+    expect(adapter).toBe(droidAdapter)
+  })
+
+  it("still lets x-opencode-session win over any other client's User-Agent", () => {
+    // OpenCode's plugin header is unambiguous — no other client sends it — so it
+    // must keep outranking the UA chain even though x-session-affinity no longer does.
+    const adapter = detectAdapter(makeContext("Charm-Crush/v0.87.0", {
+      "x-opencode-session": "sess-abc",
+    }))
+    expect(adapter).toBe(openCodeAdapter)
+  })
+
+  it("keeps detecting OpenCode from affinity alone when the UA is unrecognized", () => {
+    // The fallback still has to work: an OpenCode build whose UA we do not know
+    // is exactly what the affinity check exists for.
+    const adapter = detectAdapter(makeContext("some-unknown-client/9", {
+      "x-session-affinity": "ses_abc",
+    }))
     expect(adapter).toBe(openCodeAdapter)
   })
 
@@ -376,10 +441,15 @@ describe("detectAdapter — adapter contracts", () => {
     expect(adapter.extractWorkingDirectory({ messages: [], system: [] })).toBeUndefined()
   })
 
-  it("detected crush adapter returns undefined for session ID", () => {
+  it("detected crush adapter reads Crush's own session headers", () => {
+    // Crush 0.87 sends x-session-id / x-session-affinity; older builds sent
+    // neither, and fingerprint continuity has to keep working for those.
     const adapter = detectAdapter(makeContext("Charm-Crush/v0.51.2"))
-    const ctx = { req: { header: () => "any-value" } }
-    expect(adapter.getSessionId(ctx as any)).toBeUndefined()
+    const ctx = (h: Record<string, string>) => ({ req: { header: (n: string) => h[n] } })
+    expect(adapter.getSessionId(ctx({ "x-session-id": "sid-1" }) as any)).toBe("sid-1")
+    expect(adapter.getSessionId(ctx({}) as any)).toBeUndefined()
+    // Not OpenCode's header.
+    expect(adapter.getSessionId(ctx({ "x-opencode-session": "sess-abc" }) as any)).toBeUndefined()
   })
 
   it("detected crush adapter has crush MCP server name", () => {
@@ -409,5 +479,75 @@ describe("detectAdapter — adapter contracts", () => {
   it("detected forgecode adapter has no usesPassthrough — defers to env var", () => {
     const adapter = detectAdapter(makeContext("", { "x-meridian-agent": "forgecode" }))
     expect(adapter.usesPassthrough).toBeUndefined()
+  })
+})
+
+describe("adapter instances (#476)", () => {
+  const INSTANCES = JSON.stringify({
+    "oc-thinky": { base: "opencode", features: { thinking: "enabled" } },
+    "lite-plain": { base: "passthrough", passthrough: true, match: { userAgentPrefix: "litellm/" } },
+    "team-webui": { base: "opencode", match: { header: { "x-team": "alpha" } } },
+    "broken": { base: "no-such-adapter" },
+  })
+
+  afterEach(() => {
+    delete process.env.MERIDIAN_ADAPTER_INSTANCES
+  })
+
+  it("GOLDEN: with instances configured, non-matching traffic detects identically", () => {
+    process.env.MERIDIAN_ADAPTER_INSTANCES = INSTANCES
+    expect(detectAdapter(makeContext("opencode/1.17.18")).name).toBe("opencode")
+    expect(detectAdapter(makeContext("factory-cli/1.0")).name).toBe("droid")
+    expect(detectAdapter(makeContext("Charm-Crush/0.9")).name).toBe("crush")
+    expect(detectAdapter(makeContext("claude-cli/2.0")).name).toBe("claude-code")
+    expect(detectAdapter(makeContext("", { "x-opencode-session": "s1" })).name).toBe("opencode")
+    expect(detectAdapter(makeContext("curl/8")).name).toBe("opencode") // default
+  })
+
+  it("selects an instance via x-meridian-agent and carries base behavior + overrides", () => {
+    process.env.MERIDIAN_ADAPTER_INSTANCES = INSTANCES
+    const a = detectAdapter(makeContext("anything/1.0", { "x-meridian-agent": "oc-thinky" }))
+    expect(a.name).toBe("oc-thinky")
+    expect(a.baseName).toBe("opencode")
+    expect(a.instanceFeatures).toEqual({ thinking: "enabled" })
+    // Base behavior is inherited (blocked tools come from opencode).
+    expect(a.getBlockedBuiltinTools()).toEqual(openCodeAdapter.getBlockedBuiltinTools())
+  })
+
+  it("built-in adapter names cannot be shadowed by instances", () => {
+    process.env.MERIDIAN_ADAPTER_INSTANCES = JSON.stringify({
+      opencode: { base: "passthrough", passthrough: true },
+    })
+    const a = detectAdapter(makeContext("x/1", { "x-meridian-agent": "opencode" }))
+    expect(a.name).toBe("opencode")
+    expect(a.baseName).toBeUndefined() // the built-in, not an instance
+  })
+
+  it("matches an instance via User-Agent prefix rule (outranks built-in heuristics)", () => {
+    process.env.MERIDIAN_ADAPTER_INSTANCES = INSTANCES
+    const a = detectAdapter(makeContext("litellm/1.2.3"))
+    expect(a.name).toBe("lite-plain")
+    expect(a.baseName).toBe("passthrough")
+    expect(a.instancePassthrough).toBe(true)
+  })
+
+  it("matches an instance via header rule", () => {
+    process.env.MERIDIAN_ADAPTER_INSTANCES = INSTANCES
+    const a = detectAdapter(makeContext("opencode/1.0", { "x-team": "alpha" }))
+    expect(a.name).toBe("team-webui")
+    expect(a.baseName).toBe("opencode")
+  })
+
+  it("instance with unknown base falls through to built-in detection", () => {
+    process.env.MERIDIAN_ADAPTER_INSTANCES = INSTANCES
+    const a = detectAdapter(makeContext("opencode/1.0", { "x-meridian-agent": "broken" }))
+    expect(a.name).toBe("opencode") // UA heuristic wins after the broken instance is skipped
+  })
+
+  it("explicit x-meridian-agent instance selection beats match rules", () => {
+    process.env.MERIDIAN_ADAPTER_INSTANCES = INSTANCES
+    // UA would match lite-plain; the explicit header picks oc-thinky.
+    const a = detectAdapter(makeContext("litellm/1.2.3", { "x-meridian-agent": "oc-thinky" }))
+    expect(a.name).toBe("oc-thinky")
   })
 })

@@ -1,5 +1,622 @@
 # Changelog
 
+## [1.69.0](https://github.com/rynfar/meridian/compare/meridian-v1.68.0...meridian-v1.69.0) (2026-09-09)
+
+
+### Features
+
+* **messages:** honour the client's max_tokens, behind a flag ([#982](https://github.com/rynfar/meridian/issues/982)) ([15529b1](https://github.com/rynfar/meridian/commit/15529b120b07aa8b493681986dd9b995f2294dbe))
+* **session:** let an operator pin the host identity ([#987](https://github.com/rynfar/meridian/issues/987)) ([b5f73ae](https://github.com/rynfar/meridian/commit/b5f73aeda59e6ec52118491ef6fc5e8bd41eef35))
+* **telemetry:** let MERIDIAN_QUIET suppress the startup banner ([#993](https://github.com/rynfar/meridian/issues/993)) ([0e773b5](https://github.com/rynfar/meridian/commit/0e773b56b4db4563f39cb05b18f221c964dbc977))
+
+
+### Bug Fixes
+
+* **codex:** keep auto-defer off for Codex requests ([#975](https://github.com/rynfar/meridian/issues/975)) ([dabd969](https://github.com/rynfar/meridian/commit/dabd969b9685677a613e3b518be0100f6ac90604))
+* **errors:** classify the per-tier refusal that ends in prose ([#974](https://github.com/rynfar/meridian/issues/974)) ([94e88cf](https://github.com/rynfar/meridian/commit/94e88cf097ca32eb59005e7dd4007b810c1eca2f))
+* **health:** refuse to serve, and say so, without a boot identity ([#985](https://github.com/rynfar/meridian/issues/985)) ([264cfc3](https://github.com/rynfar/meridian/commit/264cfc3aac4964e98685b0b84ec43fa7d625c43a))
+* **lineage:** name the block edit in the mismatch diagnostic ([#981](https://github.com/rynfar/meridian/issues/981)) ([c3ea178](https://github.com/rynfar/meridian/commit/c3ea178b894f92a15da6b3625237230df4c47fc8))
+* **passthrough:** arm the early-stop tracker on the adapter's own namespace ([#998](https://github.com/rynfar/meridian/issues/998)) ([0538a98](https://github.com/rynfar/meridian/commit/0538a98b7ab0ec4e44b13880e609c8f578b3b1ad))
+* **passthrough:** give each adapter its own client-tool namespace ([#983](https://github.com/rynfar/meridian/issues/983)) ([99fc2d7](https://github.com/rynfar/meridian/commit/99fc2d7aea23dab18a4c79b2cc47d3cdb33b1a16))
+* **passthrough:** keep a client tool named mcp__oc__* callable ([#969](https://github.com/rynfar/meridian/issues/969)) ([282cbb0](https://github.com/rynfar/meridian/commit/282cbb0bd314b935195dc40bc209acb07131dfe0))
+* **passthrough:** keep the Claude Code tool-loop exemption behind a gateway ([#995](https://github.com/rynfar/meridian/issues/995)) ([7375351](https://github.com/rynfar/meridian/commit/7375351162e4166c85bb6469ddd2ab766283a4ef))
+* **passthrough:** pin the auto-defer decision per session ([#991](https://github.com/rynfar/meridian/issues/991)) ([68c0eca](https://github.com/rynfar/meridian/commit/68c0eca60a99f1f44ce066607d2041c5a5410bf9))
+* **responses:** carry Codex namespace and custom tools through to Claude ([#976](https://github.com/rynfar/meridian/issues/976)) ([907a00e](https://github.com/rynfar/meridian/commit/907a00ee80a076314965cad114628e8f529d537b))
+* **responses:** keep a mid-conversation developer message out of the system prompt ([#978](https://github.com/rynfar/meridian/issues/978)) ([4a031b9](https://github.com/rynfar/meridian/commit/4a031b97ff8e5aecdef7d006490ef9df22569a1d))
+* **responses:** key a Codex turn by its thread, not the parent's cache key ([#977](https://github.com/rynfar/meridian/issues/977)) ([03fe571](https://github.com/rynfar/meridian/commit/03fe5716526b206c934db9c9d32333634ce7daab))
+* **session:** name the reason on every lineage divergence ([#994](https://github.com/rynfar/meridian/issues/994)) ([ac8bd6c](https://github.com/rynfar/meridian/commit/ac8bd6c2c0fc06aa56e0fdd24e4d70063c600669))
+* **session:** say when a session fingerprint has degraded ([#992](https://github.com/rynfar/meridian/issues/992)) ([824bbbf](https://github.com/rynfar/meridian/commit/824bbbfa6805ba939057ca5321135adc306f9010))
+* **setup:** ship a compiled OpenCode V1 plugin for Node-based hosts ([#988](https://github.com/rynfar/meridian/issues/988)) ([d075cc7](https://github.com/rynfar/meridian/commit/d075cc7c896cff934e9a9d0d5e327e63b57a4968))
+
+## [1.68.0](https://github.com/rynfar/meridian/compare/meridian-v1.67.0...meridian-v1.68.0) (2026-09-05)
+
+
+### Features
+
+* **openai:** support structured output via response_format ([#930](https://github.com/rynfar/meridian/issues/930)) ([db9546c](https://github.com/rynfar/meridian/commit/db9546c908d4fa86cf2af0577da5c9703a9374f7))
+
+
+### Bug Fixes
+
+* classify CLI model incompatibility without false client errors ([3ce6a57](https://github.com/rynfar/meridian/commit/3ce6a57d6e2b3508342a216c7bba8e8af5158b6e))
+* finish Claude Code reminder validation ([82164d2](https://github.com/rynfar/meridian/commit/82164d22ad8ad6fc9e76a7110eadfb61f55117cf))
+* isolate concurrent Pi replays and committed tool caches ([04d1c93](https://github.com/rynfar/meridian/commit/04d1c93bf757b31c7cf48600812270005ce5bacf))
+* preserve account attribution and SDK billing failover ([#961](https://github.com/rynfar/meridian/issues/961)) ([1ae1810](https://github.com/rynfar/meridian/commit/1ae1810dc2a24250c4a3f4d21546b03e56b9b388)), closes [#829](https://github.com/rynfar/meridian/issues/829)
+* preserve client context across proxy workdirs ([#959](https://github.com/rynfar/meridian/issues/959)) ([288cc10](https://github.com/rynfar/meridian/commit/288cc105c8adecac12f340cbd33eb4ea14a58748))
+* preserve fresh-request admission after passive retirement ([235c4ac](https://github.com/rynfar/meridian/commit/235c4ac23eb4089a7ce344004c15a4ab436a0102))
+* preserve replay tool history and protect transcript publication ([6e2d24c](https://github.com/rynfar/meridian/commit/6e2d24ce47af8d595ca6eb854d029fadd896d199))
+* preserve safe appended context and deliver resume deltas atomically ([9d28328](https://github.com/rynfar/meridian/commit/9d2832885686b20f9a09326d2ff22afddf12a06c))
+* recover capped passthrough turns without hiding empty answers ([9d22324](https://github.com/rynfar/meridian/commit/9d223244000e97100488785770d84405f1bda598))
+* repair passthrough arguments without weakening tool schemas ([4c67144](https://github.com/rynfar/meridian/commit/4c671447a5b19e731b62e2cf5fefd33520850982))
+* replay revised passthrough turns with faithful checkpoints ([879f2be](https://github.com/rynfar/meridian/commit/879f2be97a3e62246d3e761899948d258d1ee863))
+* replay undo histories that exceed the rollback boundary ([#939](https://github.com/rynfar/meridian/issues/939)) ([4135922](https://github.com/rynfar/meridian/commit/41359222c5270dfec5dda74deacdbecebed1b70b))
+* resume Claude Code reminders without losing history ([fb8f3a3](https://github.com/rynfar/meridian/commit/fb8f3a39c709196a7538075085e9606604e067d9))
+* separate lineage hash domains and preserve result semantics ([5ba7c2b](https://github.com/rynfar/meridian/commit/5ba7c2b2bb7f3f7dc0adec3938ae7cb8ff618b79))
+* stop repeated idle stalls across client retry policies ([#960](https://github.com/rynfar/meridian/issues/960)) ([6365ae0](https://github.com/rynfar/meridian/commit/6365ae0ed5445fbf6ea5c89055919570a7c76406))
+* support validated OpenCode beta plugin packages ([#958](https://github.com/rynfar/meridian/issues/958)) ([cc179fa](https://github.com/rynfar/meridian/commit/cc179faf96df1adcae5d9ef0493c72c198867229))
+* update vulnerable URI and HTTP dependencies ([cc4f761](https://github.com/rynfar/meridian/commit/cc4f76178d6d1af63788fc9937aeaef386147173))
+
+## [1.67.0](https://github.com/rynfar/meridian/compare/meridian-v1.66.0...meridian-v1.67.0) (2026-09-04)
+
+
+### Features
+
+* **models:** add Claude Fable 5.1 ([#928](https://github.com/rynfar/meridian/issues/928)) ([6c85fcd](https://github.com/rynfar/meridian/commit/6c85fcd5de695b2d670146b8d3458000b7f8eedb))
+
+
+### Bug Fixes
+
+* **errors:** classify an oversized prompt as a 400, not a retryable 500 ([#919](https://github.com/rynfar/meridian/issues/919)) ([1ea97d0](https://github.com/rynfar/meridian/commit/1ea97d0122fdd106e9c1bf5c771efdb6d8a30f01))
+* **errors:** classify the credits-era per-tier limit refusal ([#929](https://github.com/rynfar/meridian/issues/929)) ([85d18d9](https://github.com/rynfar/meridian/commit/85d18d9c78d017f1ffe9e06efc75e19e5dd8982c))
+* **nix:** repair nix build, broken on Darwin since 1.62.7 ([#916](https://github.com/rynfar/meridian/issues/916)) ([3ff4c0a](https://github.com/rynfar/meridian/commit/3ff4c0a583c780ec7109a2567325e5be7e02be2e))
+
+## [1.66.0](https://github.com/rynfar/meridian/compare/meridian-v1.65.2...meridian-v1.66.0) (2026-08-31)
+
+
+### Features
+
+* cancel RLM subagent trees when the parent request aborts ([ad55c22](https://github.com/rynfar/meridian/commit/ad55c22b5e79ac963dec6a695eb05e9d56178c83)), closes [#902](https://github.com/rynfar/meridian/issues/902)
+* emit Retry-After and scope [1m] rate-limit benching per session ([49e04d1](https://github.com/rynfar/meridian/commit/49e04d131a6b168986cef53b99780ef624a092ff))
+
+
+### Bug Fixes
+
+* **openai:** profile-aware model catalog, SSE keepalives, cached-token usage ([#914](https://github.com/rynfar/meridian/issues/914)) ([a167bc1](https://github.com/rynfar/meridian/commit/a167bc1992b883787e33ae37b28fa9ecae8fe0f0))
+
+## [1.65.2](https://github.com/rynfar/meridian/compare/meridian-v1.65.1...meridian-v1.65.2) (2026-08-31)
+
+
+### Bug Fixes
+
+* **errors:** classify org spend-limit refusals as rate limits ([#908](https://github.com/rynfar/meridian/issues/908)) ([0fc79a7](https://github.com/rynfar/meridian/commit/0fc79a733539693d35773718315c55dc486b1361))
+
+## [1.65.1](https://github.com/rynfar/meridian/compare/meridian-v1.65.0...meridian-v1.65.1) (2026-08-31)
+
+
+### Bug Fixes
+
+* **docker:** initialize machine identity in runtime image ([#903](https://github.com/rynfar/meridian/issues/903)) ([3f18494](https://github.com/rynfar/meridian/commit/3f18494db4267ff6cafe285529645b33c924b9a4))
+
+## [1.65.0](https://github.com/rynfar/meridian/compare/meridian-v1.64.0...meridian-v1.65.0) (2026-08-29)
+
+
+### Features
+
+* **routing:** add durable next-user-turn priority failback ([#897](https://github.com/rynfar/meridian/issues/897)) ([2e51fdb](https://github.com/rynfar/meridian/commit/2e51fdb8e17eed5ff0e26ed0f926de449fe8106e))
+
+
+### Bug Fixes
+
+* **errors:** classify exhausted usage credits ([#890](https://github.com/rynfar/meridian/issues/890)) ([099741d](https://github.com/rynfar/meridian/commit/099741dd7a341daa767b08e20649456c51675b62))
+
+## [1.64.0](https://github.com/rynfar/meridian/compare/meridian-v1.63.0...meridian-v1.64.0) (2026-08-27)
+
+
+### Features
+
+* add OpenCode V2 beta compatibility ([#880](https://github.com/rynfar/meridian/issues/880)) ([40a69c7](https://github.com/rynfar/meridian/commit/40a69c7ede68bc69a589575b599c520cb8dfa212))
+
+## [1.63.0](https://github.com/rynfar/meridian/compare/meridian-v1.62.7...meridian-v1.63.0) (2026-08-27)
+
+
+### Features
+
+* report build provenance and available updates on /health ([#866](https://github.com/rynfar/meridian/issues/866)) ([992f81c](https://github.com/rynfar/meridian/commit/992f81cfed4b17894f09068718705fbd5a937000))
+
+
+### Bug Fixes
+
+* **passthrough:** make durable resume crash safe ([#879](https://github.com/rynfar/meridian/issues/879)) ([2ccc48a](https://github.com/rynfar/meridian/commit/2ccc48a5d75514b490420b2c6a735a5983107f7e)), closes [#877](https://github.com/rynfar/meridian/issues/877) [#827](https://github.com/rynfar/meridian/issues/827) [#828](https://github.com/rynfar/meridian/issues/828)
+
+## [1.62.7](https://github.com/rynfar/meridian/compare/meridian-v1.62.6...meridian-v1.62.7) (2026-08-20)
+
+
+### Bug Fixes
+
+* bench [1m] per profile after a rate limit instead of flapping back ([#863](https://github.com/rynfar/meridian/issues/863)) ([0daa380](https://github.com/rynfar/meridian/commit/0daa3803fdca90488c2ae2fa4e0b0a0625d882fe))
+* bound the per-session passthrough tool caches ([#864](https://github.com/rynfar/meridian/issues/864)) ([96bda14](https://github.com/rynfar/meridian/commit/96bda147294971349a5378b53635f618d347ec19))
+* preserve the passthrough checkpoint when the SDK stops at its turn cap ([#853](https://github.com/rynfar/meridian/issues/853)) ([e599aaf](https://github.com/rynfar/meridian/commit/e599aafc348047e29dbf88dd87c5d504e9ccab4a))
+
+
+### Performance
+
+* stop billing the passthrough digest turn by capping maxTurns at 1 ([#860](https://github.com/rynfar/meridian/issues/860)) ([2c5b577](https://github.com/rynfar/meridian/commit/2c5b5776bdfe5e68530f9bb1f747393559d75967))
+
+## [1.62.6](https://github.com/rynfar/meridian/compare/meridian-v1.62.5...meridian-v1.62.6) (2026-08-19)
+
+
+### Bug Fixes
+
+* give OpenCode's internal agents their own session key ([#848](https://github.com/rynfar/meridian/issues/848)) ([7ce5345](https://github.com/rynfar/meridian/commit/7ce5345912b61307e3f734b4ee7538cb327597eb))
+
+## [1.62.5](https://github.com/rynfar/meridian/compare/meridian-v1.62.4...meridian-v1.62.5) (2026-08-17)
+
+
+### Bug Fixes
+
+* route native subagents to base model tiers ([#839](https://github.com/rynfar/meridian/issues/839)) ([91aeaf5](https://github.com/rynfar/meridian/commit/91aeaf56d6d220a4cd01fc0bfebe5dfd486e7b90))
+
+## [1.62.4](https://github.com/rynfar/meridian/compare/meridian-v1.62.3...meridian-v1.62.4) (2026-08-17)
+
+
+### Bug Fixes
+
+* preserve passthrough session cache lineage ([#837](https://github.com/rynfar/meridian/issues/837)) ([a8a3d11](https://github.com/rynfar/meridian/commit/a8a3d11c50868a157cd1997a3b0f3b7d913fb0cc))
+
+## [1.62.3](https://github.com/rynfar/meridian/compare/meridian-v1.62.2...meridian-v1.62.3) (2026-08-17)
+
+
+### Bug Fixes
+
+* **concurrency:** follow env changes for the shared SDK semaphore budget ([e40ff28](https://github.com/rynfar/meridian/commit/e40ff2853732b2853bfc28bbf85064fda0f9959f))
+
+## [1.62.2](https://github.com/rynfar/meridian/compare/meridian-v1.62.1...meridian-v1.62.2) (2026-08-17)
+
+
+### Bug Fixes
+
+* advertise 1M context on Team and Enterprise plans ([#830](https://github.com/rynfar/meridian/issues/830)) ([4103b6f](https://github.com/rynfar/meridian/commit/4103b6f98e0680609a5276d993558ac110a90c44))
+* coordinate SDK/session concurrency and add graceful shutdown ([#825](https://github.com/rynfar/meridian/issues/825)) ([83b2f5c](https://github.com/rynfar/meridian/commit/83b2f5c8f5b087eb9bd43bc2cb04a768435057cf))
+* **routing:** bench a weekly-capped profile until the weekly reset ([#815](https://github.com/rynfar/meridian/issues/815)) ([db72d9a](https://github.com/rynfar/meridian/commit/db72d9a5ca70567242eab1aaa1ab6579d96933e6))
+
+## [1.62.1](https://github.com/rynfar/meridian/compare/meridian-v1.62.0...meridian-v1.62.1) (2026-08-15)
+
+
+### Bug Fixes
+
+* **concurrency:** stop internal dispatch hops from taking a second queue slot ([#813](https://github.com/rynfar/meridian/issues/813)) ([32ccab8](https://github.com/rynfar/meridian/commit/32ccab8a33ab2535cad529a1cf430187cb87caf2))
+* **passthrough:** stop announcing a truncated turn as a clean finish ([#801](https://github.com/rynfar/meridian/issues/801)) ([7c83f2b](https://github.com/rynfar/meridian/commit/7c83f2b10ff5c8dc4ed62ca96f12c1985570329d))
+* **plugins:** derive the known-adapter list from the registry ([#814](https://github.com/rynfar/meridian/issues/814)) ([226232d](https://github.com/rynfar/meridian/commit/226232d573b060c5a19f6eac38286e7f0bdd6137))
+* **session:** retry a refused resume before abandoning the session ([#811](https://github.com/rynfar/meridian/issues/811)) ([cb6fe0c](https://github.com/rynfar/meridian/commit/cb6fe0c6bff5188ab7e089d8bd481a62d0f719c0))
+
+## [1.62.0](https://github.com/rynfar/meridian/compare/meridian-v1.61.0...meridian-v1.62.0) (2026-08-15)
+
+
+### Features
+
+* **adapters:** add Prime Agent adapter ([#808](https://github.com/rynfar/meridian/issues/808)) ([377a79b](https://github.com/rynfar/meridian/commit/377a79bd305fccf57ce15a2d0c84893b3c8115c9))
+
+
+### Bug Fixes
+
+* **replay:** restore tool-call attribution for pi, bash, and code tools ([#802](https://github.com/rynfar/meridian/issues/802)) ([87e60f8](https://github.com/rynfar/meridian/commit/87e60f8d475dbc3a7b8fb90430c684f36cc03c77))
+* **routing:** fail over when an account's subscription is refused ([#800](https://github.com/rynfar/meridian/issues/800)) ([1635f3e](https://github.com/rynfar/meridian/commit/1635f3e742eccfeb1a8f6e45f77d4e543f1469e3))
+* **session:** say which message broke the lineage, not just how many matched ([#797](https://github.com/rynfar/meridian/issues/797)) ([87f78f8](https://github.com/rynfar/meridian/commit/87f78f8c4e1989c5afacbe532f3fc1aaaf7e888b))
+
+## [1.61.0](https://github.com/rynfar/meridian/compare/meridian-v1.60.0...meridian-v1.61.0) (2026-08-11)
+
+
+### Features
+
+* Hermes Agent integration example plugin + docs ([#762](https://github.com/rynfar/meridian/issues/762)) ([8b789e4](https://github.com/rynfar/meridian/commit/8b789e4e491c31ec79737cb18dd9c79666496f20))
+
+
+### Bug Fixes
+
+* **errors:** recognize the CLI's other limit wordings ([#788](https://github.com/rynfar/meridian/issues/788)) ([697a618](https://github.com/rynfar/meridian/commit/697a61881dc85bffc237be57f0d2cd5c08ac5a98))
+* keep Jcode chat sessions cache-affine ([#784](https://github.com/rynfar/meridian/issues/784)) ([3bdc7d0](https://github.com/rynfar/meridian/commit/3bdc7d0f973610246771b683b9960ab44a662641))
+* **passthrough:** never leave a passthrough continuation unanswered ([#793](https://github.com/rynfar/meridian/issues/793)) ([2852159](https://github.com/rynfar/meridian/commit/28521591060c368a0fc1ce48f7ecd90da675a5f3))
+* **quota:** back off OAuth usage rate limits ([#785](https://github.com/rynfar/meridian/issues/785)) ([128d87d](https://github.com/rynfar/meridian/commit/128d87df0502ffca947a85b114d022638e7db764))
+* **quota:** distinguish a rate-limited usage fetch from a missing token ([#786](https://github.com/rynfar/meridian/issues/786)) ([d82da9f](https://github.com/rynfar/meridian/commit/d82da9fbf9ec008278f3b257d33496f8df0ca679))
+* **usage:** report why a usage fetch failed instead of calling every failure no_token ([#789](https://github.com/rynfar/meridian/issues/789)) ([7c8d2b4](https://github.com/rynfar/meridian/commit/7c8d2b414edf46b670f99f08c341b4c2b889e580))
+
+## [1.60.0](https://github.com/rynfar/meridian/compare/meridian-v1.59.0...meridian-v1.60.0) (2026-08-04)
+
+> ### ⚠️ Behaviour change: claude.ai connectors are now off by default
+>
+> If your claude.ai account has connectors attached (Drive, Gmail, Calendar),
+> they previously loaded for any adapter **not** in passthrough mode. As of
+> 1.60.0 they require an explicit opt-in at `/settings` → **claude.ai
+> Connectors**.
+>
+> **Affected:** `cherry`, `droid`, and any deployment running
+> `MERIDIAN_PASSTHROUGH=0`.
+> **Not affected:** `opencode` and other passthrough-default adapters —
+> connectors were already disabled for them.
+>
+> Nothing errors when this bites. The model simply no longer has the tool and
+> answers as though the data were unavailable, so a lost capability is easy to
+> misread as the model being unhelpful. See
+> [claude.ai connectors](https://github.com/rynfar/meridian/blob/main/docs/configuration.md#claudeai-connectors).
+
+### Features
+
+* gate claude.ai connectors behind an opt-in flag ([#759](https://github.com/rynfar/meridian/issues/759)) ([370c286](https://github.com/rynfar/meridian/commit/370c286cbfbaa2e31dafa2a8222bd344944a4766))
+
+
+### Bug Fixes
+
+* don't treat transport metadata as a system instruction ([#758](https://github.com/rynfar/meridian/issues/758)) ([59931d0](https://github.com/rynfar/meridian/commit/59931d0e09e2c1f51a33064bfa433cc2db785583))
+
+## [1.59.0](https://github.com/rynfar/meridian/compare/meridian-v1.58.3...meridian-v1.59.0) (2026-08-04)
+
+
+### Features
+
+* add webFetchPreflight toggle, scoped to the adapter it affects ([#752](https://github.com/rynfar/meridian/issues/752)) ([e2aa19f](https://github.com/rynfar/meridian/commit/e2aa19ff77f7695dffaf959e4fc7da3da1b73a9b)), closes [#748](https://github.com/rynfar/meridian/issues/748)
+* quiet the subprocess's non-essential outbound traffic ([#757](https://github.com/rynfar/meridian/issues/757)) ([63a5301](https://github.com/rynfar/meridian/commit/63a530151da0909dba061ff6d6c61c13b53e2d90))
+
+## [1.58.3](https://github.com/rynfar/meridian/compare/meridian-v1.58.2...meridian-v1.58.3) (2026-08-03)
+
+
+### Bug Fixes
+
+* **cwd:** use the client's directory as the SDK cwd when it exists locally ([#746](https://github.com/rynfar/meridian/issues/746)) ([f16e2a6](https://github.com/rynfar/meridian/commit/f16e2a6846be834cdddceb1756713ccc27f91d35)), closes [#744](https://github.com/rynfar/meridian/issues/744)
+* **passthrough:** defer early stop while a tool_use block is still streaming ([#745](https://github.com/rynfar/meridian/issues/745)) ([46e55dc](https://github.com/rynfar/meridian/commit/46e55dce5234e858710459c94462c4add371f87d)), closes [#742](https://github.com/rynfar/meridian/issues/742)
+* **pi:** read the session identity OMP carries in metadata.user_id ([#747](https://github.com/rynfar/meridian/issues/747)) ([e41019b](https://github.com/rynfar/meridian/commit/e41019bd4c5a16625cd5d2105529c68915395f57)), closes [#734](https://github.com/rynfar/meridian/issues/734)
+* register claude-code transforms so tool calls pass through ([#743](https://github.com/rynfar/meridian/issues/743)) ([94ba52f](https://github.com/rynfar/meridian/commit/94ba52fb388728b7f36250ece0391e00a7316493))
+* **sanitize:** stop a self-closing tag swallowing text up to the next paired tag ([#736](https://github.com/rynfar/meridian/issues/736)) ([0f20bfd](https://github.com/rynfar/meridian/commit/0f20bfdfc0075546fd9933250b46cb525acb4f1a)), closes [#722](https://github.com/rynfar/meridian/issues/722)
+* **sanitize:** strip Meridian's own markers from assistant content on replay ([#738](https://github.com/rynfar/meridian/issues/738)) ([f19cf48](https://github.com/rynfar/meridian/commit/f19cf4834e9252cc27e0487dbce9dbc0a8ad754c)), closes [#724](https://github.com/rynfar/meridian/issues/724)
+
+## [1.58.2](https://github.com/rynfar/meridian/compare/meridian-v1.58.1...meridian-v1.58.2) (2026-07-30)
+
+
+### Bug Fixes
+
+* **adapters:** stop x-session-affinity misrouting Crush to the OpenCode adapter ([#733](https://github.com/rynfar/meridian/issues/733)) ([1878ef8](https://github.com/rynfar/meridian/commit/1878ef86aedac17b88b6d342b4dffa1cc112e2cd))
+* **errors:** target the extended-context hint at the tier that failed ([#730](https://github.com/rynfar/meridian/issues/730)) ([a453f66](https://github.com/rynfar/meridian/commit/a453f669aabfb260c6f666fcc9975dd0be653b26)), closes [#716](https://github.com/rynfar/meridian/issues/716)
+* **routing:** normalize SDK reset timestamps to epoch milliseconds ([#727](https://github.com/rynfar/meridian/issues/727)) ([0660815](https://github.com/rynfar/meridian/commit/06608151e99cb9198cb14fadca359e7b9835d63c)), closes [#708](https://github.com/rynfar/meridian/issues/708)
+* **routing:** skip OAuth usage refinement for non-claude-max profiles ([#729](https://github.com/rynfar/meridian/issues/729)) ([8610d20](https://github.com/rynfar/meridian/commit/8610d20865d18749e9a8ddec9ef03fa047100004)), closes [#699](https://github.com/rynfar/meridian/issues/699)
+* **session:** ignore thinking blocks in the lineage hash ([#731](https://github.com/rynfar/meridian/issues/731)) ([5c419bd](https://github.com/rynfar/meridian/commit/5c419bd19c20187f865dec9c26105f7a52d1f32d)), closes [#710](https://github.com/rynfar/meridian/issues/710)
+
+## [1.58.1](https://github.com/rynfar/meridian/compare/meridian-v1.58.0...meridian-v1.58.1) (2026-07-29)
+
+
+### Bug Fixes
+
+* **query:** correct the preset's false gitStatus provenance claim ([#726](https://github.com/rynfar/meridian/issues/726)) ([8ce601b](https://github.com/rynfar/meridian/commit/8ce601babef481a4d168367cb14cb6586f3d4824)), closes [#694](https://github.com/rynfar/meridian/issues/694)
+* **sanitize:** make &lt;thinking&gt; stripping opt-in ([#721](https://github.com/rynfar/meridian/issues/721)) ([15f6eb5](https://github.com/rynfar/meridian/commit/15f6eb5c10689d28e136be8e947b86decd3797ff))
+
+## [1.58.0](https://github.com/rynfar/meridian/compare/meridian-v1.57.1...meridian-v1.58.0) (2026-07-29)
+
+
+### Features
+
+* **health:** report how long the login has left ([007882b](https://github.com/rynfar/meridian/commit/007882b96a962f78e7d55db0f9e75636c3cf39a8))
+* **health:** report how long the login has left ([22d0c81](https://github.com/rynfar/meridian/commit/22d0c818c988778298670e21ddc26a8a3a4d324d))
+* **models:** add per-tier 1M context overrides for fable and opus ([#714](https://github.com/rynfar/meridian/issues/714)) ([2c92b37](https://github.com/rynfar/meridian/commit/2c92b379fbc09f9afc3c9118f062425b30e67179))
+
+
+### Bug Fixes
+
+* **session:** reject compaction that resumes past the last message ([392e3c8](https://github.com/rynfar/meridian/commit/392e3c872756b219f12c0161cb191d3868fb94b8))
+* **session:** reject compaction that resumes past the last message ([8c30899](https://github.com/rynfar/meridian/commit/8c3089956f852eb15ca7ceca37f5c9af164173b4))
+
+
+### Performance
+
+* **health:** cache the refresh-token expiry read ([b33f2be](https://github.com/rynfar/meridian/commit/b33f2beb3491bee1c6f91af6aac6a96b4484d6e2))
+
+## [1.57.1](https://github.com/rynfar/meridian/compare/meridian-v1.57.0...meridian-v1.57.1) (2026-07-28)
+
+
+### Bug Fixes
+
+* give keyless conversations priority-pool affinity ([#704](https://github.com/rynfar/meridian/issues/704)) ([fcec079](https://github.com/rynfar/meridian/commit/fcec079e2f519de7dd65f553941835a765cf3aac))
+* make postinstall script Windows-portable ([ac8244b](https://github.com/rynfar/meridian/commit/ac8244bdf642618070917511363cd659bdc2a6f0))
+* make postinstall script Windows-portable ([379e0c9](https://github.com/rynfar/meridian/commit/379e0c9d118c063452715f805a0d65e8c641b3e5))
+* replay stale session histories safely + lineage safety harness ([#705](https://github.com/rynfar/meridian/issues/705)) ([9aa8aff](https://github.com/rynfar/meridian/commit/9aa8affb07ce5c4e051a496efc5379eb9be0b456))
+* **responses:** harden typeless-item handling against malformed input ([3c94acd](https://github.com/rynfar/meridian/commit/3c94acd40a6b82e4d68010da4ee892e2b145184b))
+* **responses:** treat input items without a type as messages ([013f85d](https://github.com/rynfar/meridian/commit/013f85d48a30a5b396601eba24c9dc87a04739ca))
+* **responses:** treat input items without a type as messages ([c8a37d0](https://github.com/rynfar/meridian/commit/c8a37d01437679bc66e433801fcd5d7785b57782))
+* scope rate-limit store per profile so priority cooldowns use the right account's reset ([#697](https://github.com/rynfar/meridian/issues/697)) ([1cd557c](https://github.com/rynfar/meridian/commit/1cd557c442025cf7ac003c0c79f05d0797dd47a6))
+* **session:** bound modified-continuation resume so stale lineage replays fresh ([6b61e66](https://github.com/rynfar/meridian/commit/6b61e66ac2bce14364b435d5d9bc80e9bcaf88f5))
+* **session:** bound modified-continuation resume so stale lineage replays fresh ([141eab5](https://github.com/rynfar/meridian/commit/141eab58009dbedb9a41ae904d61eec9e960c5d0)), closes [#689](https://github.com/rynfar/meridian/issues/689)
+* **settings:** isolate tests from the developer's real settings file ([#703](https://github.com/rynfar/meridian/issues/703)) ([2a30a8c](https://github.com/rynfar/meridian/commit/2a30a8c3d6b1eb4b854c85785d2c46d1d73b9bd4))
+* surface claude-code postinstall output instead of silencing it ([301cc5c](https://github.com/rynfar/meridian/commit/301cc5ca91dec9efd95049a7b830cd950f6f0289))
+
+## [1.57.0](https://github.com/rynfar/meridian/compare/meridian-v1.56.1...meridian-v1.57.0) (2026-07-24)
+
+
+### Features
+
+* add Claude Opus 5 to the model list, make it the canonical opus ([f0c885c](https://github.com/rynfar/meridian/commit/f0c885c53ec027eafb8f70bf5d68889971f464c7))
+* add Claude Opus 5 to the model list, make it the canonical opus ([87cfcda](https://github.com/rynfar/meridian/commit/87cfcdadf24c0e64ef08e2ee81fc5d8debc2bfea))
+* image input and incomplete status for Responses API (/v1/responses) ([37fb773](https://github.com/rynfar/meridian/commit/37fb773744196d72d0c153f0cf693461572617ce))
+* support image input and incomplete status in Responses API ([92745e0](https://github.com/rynfar/meridian/commit/92745e0cee278bfc70f5bc698e2aa5d50fdae85d))
+
+## [1.56.1](https://github.com/rynfar/meridian/compare/meridian-v1.56.0...meridian-v1.56.1) (2026-07-23)
+
+
+### Bug Fixes
+
+* **ui:** restore the visual pace bar on account cards ([#681](https://github.com/rynfar/meridian/issues/681)) ([e7117de](https://github.com/rynfar/meridian/commit/e7117de55263d156f8c4f36c1ca182fb0b552ab4))
+
+## [1.56.0](https://github.com/rynfar/meridian/compare/meridian-v1.55.1...meridian-v1.56.0) (2026-07-23)
+
+
+### Features
+
+* attribute active-profile switches in logs ([#679](https://github.com/rynfar/meridian/issues/679)) ([77c01e4](https://github.com/rynfar/meridian/commit/77c01e4bea047a53f1301dbd4f0b1d4cbe5d5626))
+* priority profile routing — ordered account pool with per-request failover (opt-in) ([#680](https://github.com/rynfar/meridian/issues/680)) ([5fb735b](https://github.com/rynfar/meridian/commit/5fb735b05f3963a46edae7183d11142ade44842e))
+* **ui:** per-account weekly pace on home; remove the telemetry Usage tab ([#678](https://github.com/rynfar/meridian/issues/678)) ([526ecbd](https://github.com/rynfar/meridian/commit/526ecbdd4fc0562e8f7a7fb3bb6df3c60361590b))
+
+
+### Bug Fixes
+
+* serve bounded-stale OAuth usage on transient fetch failures ([#677](https://github.com/rynfar/meridian/issues/677)) ([ca1cc56](https://github.com/rynfar/meridian/commit/ca1cc56363098b37ab6c9cf1e1937de1042f78df))
+* **ui:** error color belongs to the errors detail, not the request total ([#674](https://github.com/rynfar/meridian/issues/674)) ([1642955](https://github.com/rynfar/meridian/commit/16429551bdb68ae00ee922ebe8baf0adc2c9cefa))
+
+## [1.55.1](https://github.com/rynfar/meridian/compare/meridian-v1.55.0...meridian-v1.55.1) (2026-07-23)
+
+
+### Bug Fixes
+
+* never rename a subagent_type that is already a registered agent ([#672](https://github.com/rynfar/meridian/issues/672)) ([c72f91f](https://github.com/rynfar/meridian/commit/c72f91f723c50b0bd7a90e1351f72558f3b3a6a2)), closes [#671](https://github.com/rynfar/meridian/issues/671)
+
+## [1.55.0](https://github.com/rynfar/meridian/compare/meridian-v1.54.0...meridian-v1.55.0) (2026-07-21)
+
+
+### Features
+
+* **codex:** resume SDK sessions across turns via prompt_cache_key ([#655](https://github.com/rynfar/meridian/issues/655)) ([#665](https://github.com/rynfar/meridian/issues/665)) ([84cbdc5](https://github.com/rynfar/meridian/commit/84cbdc5e06bbff2bf588b5d0075378590d560337))
+* install plugins in Docker via MERIDIAN_PLUGINS ([dd6e8d3](https://github.com/rynfar/meridian/commit/dd6e8d39753abf9abddae7f48d5f306bf0829cff))
+* install plugins in Docker via MERIDIAN_PLUGINS ([#668](https://github.com/rynfar/meridian/issues/668) + fix-ups) ([9dcb3d3](https://github.com/rynfar/meridian/commit/9dcb3d337114f9dd803e994cdb4827fd74fe5e0c))
+
+
+### Bug Fixes
+
+* **docker:** anchor the plugin install root, harden failure paths ([9ce7dd9](https://github.com/rynfar/meridian/commit/9ce7dd9ba56d67e458f1e6d1af97d9e1d7af7717))
+* explicit session keys override the fork/subagent independence guard ([#669](https://github.com/rynfar/meridian/issues/669)) ([b46e08e](https://github.com/rynfar/meridian/commit/b46e08ed5358c6738e73362fd483524b6b1ef7b7))
+
+## [1.54.0](https://github.com/rynfar/meridian/compare/meridian-v1.53.0...meridian-v1.54.0) (2026-07-19)
+
+
+### Features
+
+* Claude Design MCP proxy (/v1/design/*) with dedicated OAuth flow ([e1547c3](https://github.com/rynfar/meridian/commit/e1547c3625b486bfcd1864c848babc3098719f28))
+* Claude Design MCP proxy (/v1/design/*) with dedicated OAuth flow ([#543](https://github.com/rynfar/meridian/issues/543)) ([1963c94](https://github.com/rynfar/meridian/commit/1963c94669eaa7821d7f449b195b638c653dfd67))
+
+
+### Bug Fixes
+
+* **mcp:** stop shell-interpolating grep tool input, treat exit 1 as no matches ([05513c4](https://github.com/rynfar/meridian/commit/05513c451725ce75865dfeae4f1dc1b756e17119))
+
+## [1.53.0](https://github.com/rynfar/meridian/compare/meridian-v1.52.0...meridian-v1.53.0) (2026-07-19)
+
+
+### Features
+
+* **nix:** package plugins as a meridianPlugins set ([#635](https://github.com/rynfar/meridian/issues/635) by [@connor-grady](https://github.com/connor-grady)) ([f8a6077](https://github.com/rynfar/meridian/commit/f8a60770f45aae577a3957de2b07c8a4fab1d58f))
+* **nix:** package plugins as legacyPackages.meridianPlugins ([e961d33](https://github.com/rynfar/meridian/commit/e961d3398ade055f81ff588ec3bd92ead5d76522))
+* OpenAI Responses API (/v1/responses) for Codex CLI ([#475](https://github.com/rynfar/meridian/issues/475)) ([#654](https://github.com/rynfar/meridian/issues/654)) ([01baa0f](https://github.com/rynfar/meridian/commit/01baa0f4d83738fa5c302149d0e05780f2d47f2b))
+
+
+### Bug Fixes
+
+* **ci:** plugin-input bumps go through a PR, not a direct push to main ([27faabb](https://github.com/rynfar/meridian/commit/27faabb36664c967897a612d88078dfd42535e41))
+* **nix:** make the wrapper's claude-code path a default, not an override ([ea30016](https://github.com/rynfar/meridian/commit/ea30016a3fe0c8ac9548b92feb896720214f645d))
+* **plugin:** rebuild agent-mode map on config reload ([#659](https://github.com/rynfar/meridian/issues/659)) ([32b5ae6](https://github.com/rynfar/meridian/commit/32b5ae63cb707f2ed0d6cf788a5ee2bacf9c8ffa))
+* **plugin:** resolve agent mode for string agents (OpenCode &gt;= 1.17) ([#657](https://github.com/rynfar/meridian/issues/657)) ([967a8af](https://github.com/rynfar/meridian/commit/967a8af6efe9857c34b83267a1c79d98a36ee470))
+
+## [1.52.0](https://github.com/rynfar/meridian/compare/meridian-v1.51.0...meridian-v1.52.0) (2026-07-17)
+
+
+### Features
+
+* add Sonnet 5 to the model list, make it the canonical sonnet ([#631](https://github.com/rynfar/meridian/issues/631)) ([#644](https://github.com/rynfar/meridian/issues/644)) ([b1cde57](https://github.com/rynfar/meridian/commit/b1cde574e78b39de7118f356d302da974c99e7ae))
+* **cli:** read MERIDIAN_PLUGIN_DIR and MERIDIAN_PLUGIN_CONFIG env vars ([59743bd](https://github.com/rynfar/meridian/commit/59743bdf586ede60e08642df1e505f2bf157fcbf))
+* env-configurable plugin loading + home-manager plugin settings ([#623](https://github.com/rynfar/meridian/issues/623) by [@connor-grady](https://github.com/connor-grady)) ([b40bfba](https://github.com/rynfar/meridian/commit/b40bfba577b8a5a777f30e1b5f33cde554e05e1b))
+* **nix:** add pluginConfig and pluginDir home-manager settings ([5cb1821](https://github.com/rynfar/meridian/commit/5cb18211634acd32d1efef38c24d1813791966e1))
+
+
+### Bug Fixes
+
+* decouple SDK settings from settingSources so memory:false works with claudeMd off ([#634](https://github.com/rynfar/meridian/issues/634)) ([#645](https://github.com/rynfar/meridian/issues/645)) ([379bd6b](https://github.com/rynfar/meridian/commit/379bd6bfa62f96ce1a6f02416aa15f6de421fbd8))
+* frame fresh-session replays in a context-only envelope ([#619](https://github.com/rynfar/meridian/issues/619)) ([#646](https://github.com/rynfar/meridian/issues/646)) ([ce1f954](https://github.com/rynfar/meridian/commit/ce1f9543a94222c08fbfc548c2889f737ebf6b94))
+* hold non-stream denies until turn end — parallel calls survive both modes ([#592](https://github.com/rynfar/meridian/issues/592)) ([#647](https://github.com/rynfar/meridian/issues/647)) ([0d50467](https://github.com/rynfar/meridian/commit/0d50467e4c05e9b127b0f6ba8883f3d01625b2b9))
+* **nix:** only export MERIDIAN_PLUGIN_CONFIG when plugins are configured ([f241032](https://github.com/rynfar/meridian/commit/f241032fa25929b899ac4d1819302bbd5c297062))
+* retry busy-session resume refusals instead of failing deterministically ([#630](https://github.com/rynfar/meridian/issues/630)) ([#643](https://github.com/rynfar/meridian/issues/643)) ([81b589c](https://github.com/rynfar/meridian/commit/81b589c654d7f640e308a079ab45aececf7ae884))
+
+## [1.51.0](https://github.com/rynfar/meridian/compare/meridian-v1.50.0...meridian-v1.51.0) (2026-07-17)
+
+
+### Features
+
+* **telemetry:** cost estimation cards with configurable model pricing ([afd3eda](https://github.com/rynfar/meridian/commit/afd3eda8a00c575c96e8cca1e7c47302edcacab7))
+* **telemetry:** per-profile usage indicators on the landing page ([#637](https://github.com/rynfar/meridian/issues/637)) ([4642813](https://github.com/rynfar/meridian/commit/4642813a2920e8d7dc193cb62382ee7c755abb55))
+* **telemetry:** redesign the landing page around per-account value ([#639](https://github.com/rynfar/meridian/issues/639)) ([7c39072](https://github.com/rynfar/meridian/commit/7c3907274edf630a67d066e20f50a2e04b612a19))
+* **telemetry:** usage-value batch — cost estimation ([#629](https://github.com/rynfar/meridian/issues/629)) + model-scoped quotas ([#624](https://github.com/rynfar/meridian/issues/624)) ([c04898b](https://github.com/rynfar/meridian/commit/c04898b279cbf23316fd8f40f19356a4705b0789))
+* **ui:** design system, site header, switchable account cards + full README audit ([#640](https://github.com/rynfar/meridian/issues/640)) ([70f526a](https://github.com/rynfar/meridian/commit/70f526a3fe753b9a9fb6c95bb136550da3db060e))
+
+
+### Bug Fixes
+
+* expose model-scoped usage limits ([546d86c](https://github.com/rynfar/meridian/commit/546d86cb09c4f90a946cf2decdd7a8e416578c0a))
+* **telemetry:** harden the cost-estimation batch ([6571bf1](https://github.com/rynfar/meridian/commit/6571bf1b1f43c6bcc4ba42015adf5abdfaf5a506))
+
+## [1.50.0](https://github.com/rynfar/meridian/compare/meridian-v1.49.1...meridian-v1.50.0) (2026-07-16)
+
+
+### Features
+
+* **telemetry:** envelope-integrity tripwires for wire-contract violations ([#632](https://github.com/rynfar/meridian/issues/632)) ([4f8db58](https://github.com/rynfar/meridian/commit/4f8db589e1be65e0c83476e6c9926bebbf84c135))
+
+
+### Bug Fixes
+
+* **passthrough:** hold denies until generation completes ([#552](https://github.com/rynfar/meridian/issues/552) streaming red reads) ([#625](https://github.com/rynfar/meridian/issues/625)) ([df48e3b](https://github.com/rynfar/meridian/commit/df48e3b9f0a374ee4e30665ee10add17da77e98e))
+* **passthrough:** suppress the SDK subprocess's scratchpad advertisement ([#627](https://github.com/rynfar/meridian/issues/627)) ([#628](https://github.com/rynfar/meridian/issues/628)) ([18d6b24](https://github.com/rynfar/meridian/commit/18d6b24da8c12a649df852027427d679fcc89fcb))
+
+## [1.49.1](https://github.com/rynfar/meridian/compare/meridian-v1.49.0...meridian-v1.49.1) (2026-07-14)
+
+
+### Bug Fixes
+
+* **passthrough:** capture parallel same-tool calls instead of dropping them ([#620](https://github.com/rynfar/meridian/issues/620)) ([f732658](https://github.com/rynfar/meridian/commit/f7326582a3ecf5c79ca9cdcc509bd39c3d88b406))
+* **passthrough:** strip hook-dropped tool calls from the client response ([#622](https://github.com/rynfar/meridian/issues/622)) ([141bee0](https://github.com/rynfar/meridian/commit/141bee01270d07e09667aea0c3b7a0770b849aff))
+
+## [1.49.0](https://github.com/rynfar/meridian/compare/meridian-v1.48.1...meridian-v1.49.0) (2026-07-13)
+
+
+### Features
+
+* **adapters:** named adapter instances with per-instance config ([#616](https://github.com/rynfar/meridian/issues/616)) ([fcc1d3e](https://github.com/rynfar/meridian/commit/fcc1d3ebb54d12f64c880956e4e3ee1692cc730e)), closes [#476](https://github.com/rynfar/meridian/issues/476)
+* **profiles:** sticky session-to-profile routing via rendezvous hashing ([#615](https://github.com/rynfar/meridian/issues/615)) ([873a53b](https://github.com/rynfar/meridian/commit/873a53b5d96cff5db9ed7bded3971fc71417ba57)), closes [#383](https://github.com/rynfar/meridian/issues/383)
+
+
+### Bug Fixes
+
+* **nix:** patch vendored ELF binaries so claude.exe runs on NixOS ([#612](https://github.com/rynfar/meridian/issues/612)) ([ef899f4](https://github.com/rynfar/meridian/commit/ef899f44461f50166e81b2b4bb73c9d17949c931))
+* **replay:** stop rendering Human:/Assistant: transcript lines in prompts ([#618](https://github.com/rynfar/meridian/issues/618)) ([1e1228c](https://github.com/rynfar/meridian/commit/1e1228c46f55129a89b1fc3a32a152ae12d143e9))
+
+## [1.48.1](https://github.com/rynfar/meridian/compare/meridian-v1.48.0...meridian-v1.48.1) (2026-07-13)
+
+
+### Bug Fixes
+
+* **replay:** preserve edit content and agency in fresh-replay history ([#610](https://github.com/rynfar/meridian/issues/610)) ([33760c4](https://github.com/rynfar/meridian/commit/33760c4c054d4b8acbadffdc8e04a400cc71ea65))
+
+## [1.48.0](https://github.com/rynfar/meridian/compare/meridian-v1.47.0...meridian-v1.48.0) (2026-07-13)
+
+
+### Features
+
+* **adapters:** add Cherry Studio adapter with built-in web search ([#481](https://github.com/rynfar/meridian/issues/481)) ([#608](https://github.com/rynfar/meridian/issues/608)) ([32667c8](https://github.com/rynfar/meridian/commit/32667c804fecadc7d811e27f672454591735e920))
+
+
+### Bug Fixes
+
+* **ci:** read Docker release version from package.json ([#605](https://github.com/rynfar/meridian/issues/605)) ([3fa2d71](https://github.com/rynfar/meridian/commit/3fa2d716cea26ec9fc66cfcf266865374be95f9f))
+* **tools:** fail fast on native Anthropic server tools (web_search/web_fetch) ([#607](https://github.com/rynfar/meridian/issues/607)) ([920a318](https://github.com/rynfar/meridian/commit/920a318b76bd73fecb74eaad7eeb7f44bc20bf59))
+
+
+### Performance
+
+* **passthrough:** eliminate the billed digest turn after tool capture ([#609](https://github.com/rynfar/meridian/issues/609)) ([741f645](https://github.com/rynfar/meridian/commit/741f6456ce55ff458e4b9c58afa62a6a50220c02))
+
+## [1.47.0](https://github.com/rynfar/meridian/compare/meridian-v1.46.0...meridian-v1.47.0) (2026-07-13)
+
+
+### Features
+
+* **dashboard:** add Usage tab with session, weekly, and weekly-pace ([#604](https://github.com/rynfar/meridian/issues/604)) ([e0853af](https://github.com/rynfar/meridian/commit/e0853af63cc5a5cd82bc85ba93ef98e362808497))
+
+
+### Bug Fixes
+
+* **ci:** derive Docker semver from tag_name, not the empty version output ([#601](https://github.com/rynfar/meridian/issues/601)) ([144a7ce](https://github.com/rynfar/meridian/commit/144a7ce4623fb9ff838039d875b749aa72f0eb86))
+
+## [1.46.0](https://github.com/rynfar/meridian/compare/meridian-v1.45.4...meridian-v1.46.0) (2026-07-13)
+
+
+### Features
+
+* **models:** route Claude Mythos 5 (claude-mythos-*) through the fable tier ([a42a5cf](https://github.com/rynfar/meridian/commit/a42a5cfcc672e01bbb4e28d7f6042ce4d3f4e156))
+* **models:** route Claude Mythos 5 (claude-mythos-*) through the fable tier ([c218527](https://github.com/rynfar/meridian/commit/c218527e4a91e4b65a3cfc12e813f1f51ffcd205))
+
+
+### Bug Fixes
+
+* give deferred passthrough sessions a turn for ToolSearch discovery ([#598](https://github.com/rynfar/meridian/issues/598)) ([b1e4681](https://github.com/rynfar/meridian/commit/b1e4681adbab4c93e875bb655fba7991a7881c9a))
+
+## [1.45.4](https://github.com/rynfar/meridian/compare/meridian-v1.45.3...meridian-v1.45.4) (2026-07-12)
+
+
+### Bug Fixes
+
+* attribute replayed tool results to the calls that produced them ([#590](https://github.com/rynfar/meridian/issues/590)) ([99a2ab1](https://github.com/rynfar/meridian/commit/99a2ab1a8172535eb5bbbd32492248801919a3b0))
+* close dangling content blocks before recovery frames (red aborted tool calls) ([#591](https://github.com/rynfar/meridian/issues/591)) ([d0a5bf3](https://github.com/rynfar/meridian/commit/d0a5bf324ea4ccc0f2edebd9a477cc4681ab9d14))
+* consolidate mid-history multimodal onto the final user turn ([#588](https://github.com/rynfar/meridian/issues/588)) ([fdea2be](https://github.com/rynfar/meridian/commit/fdea2be1be7d9d157f94778b02779d5220cfc73b))
+* resume Claude Code sessions after tool results ([dba529c](https://github.com/rynfar/meridian/commit/dba529cd464eb773714d572ef34c27c9ac994f31))
+* resume Claude Code sessions after tool results ([468dd08](https://github.com/rynfar/meridian/commit/468dd0842f7474928855881293559af830536f89))
+
+## [1.45.3](https://github.com/rynfar/meridian/compare/meridian-v1.45.2...meridian-v1.45.3) (2026-07-10)
+
+
+### Bug Fixes
+
+* apply opencode transforms to the openai adapter ([#587](https://github.com/rynfar/meridian/issues/587)) ([465cd2d](https://github.com/rynfar/meridian/commit/465cd2d32e285581e0823e68b8793683a1013950))
+* clamp token-refresh timer delay to the 32-bit max (Node 26 overflow loop) ([#583](https://github.com/rynfar/meridian/issues/583)) ([7ea7c6f](https://github.com/rynfar/meridian/commit/7ea7c6feacda44bc6029033807100e2e9394a47c))
+* populate capabilities on /v1/models so clients allow image input ([#585](https://github.com/rynfar/meridian/issues/585)) ([31b6042](https://github.com/rynfar/meridian/commit/31b604271666d9a8f39dc211563c1919f1519c6b))
+* require a meaningful baseline before flagging a context spike ([#586](https://github.com/rynfar/meridian/issues/586)) ([b469aeb](https://github.com/rynfar/meridian/commit/b469aeb88f5758918ad3c581d81de961690dc7df))
+* stop bash redirect heuristic emitting non-path false positives ([#581](https://github.com/rynfar/meridian/issues/581)) ([b3706b6](https://github.com/rynfar/meridian/commit/b3706b6cb921c73132b420a2b2a2a801e8995d40))
+* strip SDK-only context_management from forwarded stream events ([#584](https://github.com/rynfar/meridian/issues/584)) ([76086ca](https://github.com/rynfar/meridian/commit/76086ca4d94b7df26605d5eebad08e9050e42e84))
+
+## [1.45.2](https://github.com/rynfar/meridian/compare/meridian-v1.45.1...meridian-v1.45.2) (2026-07-10)
+
+
+### Bug Fixes
+
+* forward token usage on OpenAI-format streaming responses ([6c9f04a](https://github.com/rynfar/meridian/commit/6c9f04acbe221a554bb32e8e64ebe3eeb3831f58))
+* **passthrough:** truthful deny reasons for dropped tool calls ([#580](https://github.com/rynfar/meridian/issues/580)) ([661276d](https://github.com/rynfar/meridian/commit/661276d75d8181f5a7da9e2588c28c8058b011db)), closes [#552](https://github.com/rynfar/meridian/issues/552)
+
+## [1.45.1](https://github.com/rynfar/meridian/compare/meridian-v1.45.0...meridian-v1.45.1) (2026-07-10)
+
+
+### Bug Fixes
+
+* forward explicit sonnet/haiku model requests via ANTHROPIC_DEFAULT_*_MODEL overrides ([0b6215a](https://github.com/rynfar/meridian/commit/0b6215a2500e20bebbd6616c418082d1f14543d1))
+* forward sonnet/haiku model requests via ANTHROPIC_DEFAULT_*_MODEL overrides ([49d2798](https://github.com/rynfar/meridian/commit/49d2798a0ca803db1c9772cfd1bed31cf61acb26))
+* **passthrough:** abort nested SDK session once single-step capture completes ([#575](https://github.com/rynfar/meridian/issues/575)) ([b6e9cfe](https://github.com/rynfar/meridian/commit/b6e9cfe0e70af7292f9fa78855ed24ee4573cedb)), closes [#570](https://github.com/rynfar/meridian/issues/570)
+* **passthrough:** correct single-step semantics for client-driven tool loops ([#571](https://github.com/rynfar/meridian/issues/571)) ([35b6b92](https://github.com/rynfar/meridian/commit/35b6b927b348b7ac952b9cf19590565ecf866bb3))
+* **passthrough:** exempt SDK-internal StructuredOutput tool from deny hook ([#577](https://github.com/rynfar/meridian/issues/577)) ([8edba2e](https://github.com/rynfar/meridian/commit/8edba2e72f30110e548487a18dc8f1b1b096d3c5)), closes [#576](https://github.com/rynfar/meridian/issues/576)
+* propagate client request cancellation ([#574](https://github.com/rynfar/meridian/issues/574)) ([06c4dca](https://github.com/rynfar/meridian/commit/06c4dcac02a462822d1d9a4f8908d004601825e1))
+* remove MultiEdit from BLOCKED_BUILTIN_TOOLS ([8d14403](https://github.com/rynfar/meridian/commit/8d144034ae9c05362113a4ddd715f610ce9a36dc))
+* remove MultiEdit from BLOCKED_BUILTIN_TOOLS ([f3ea852](https://github.com/rynfar/meridian/commit/f3ea852e9d7429f3ec7fb112f3d7c42169296dfa))
+* support native structured output ([#573](https://github.com/rynfar/meridian/issues/573)) ([8773ac2](https://github.com/rynfar/meridian/commit/8773ac2b413e8cfdef2f10fbcd8314c0a2437420))
+
+## [1.45.0](https://github.com/rynfar/meridian/compare/meridian-v1.44.1...meridian-v1.45.0) (2026-07-01)
+
+
+### Features
+
+* add MERIDIAN_1M_CONTEXT_SUPPORT toggle to disable 1M auto-selection ([#555](https://github.com/rynfar/meridian/issues/555)) ([82bb517](https://github.com/rynfar/meridian/commit/82bb5179fee3979439af00a75c92a75a80ce7d87))
+* **models:** add Claude Fable 5 (claude-fable-5) support ([#561](https://github.com/rynfar/meridian/issues/561)) ([8d48272](https://github.com/rynfar/meridian/commit/8d482726f7aa0c470a09754d690fff6cc55201c1))
+
+
+### Bug Fixes
+
+* **thinking:** drop effort when the thinking beta is stripped ([#559](https://github.com/rynfar/meridian/issues/559)) ([e2eb805](https://github.com/rynfar/meridian/commit/e2eb80520ca9caff82be921a6fc409444cbbac24))
+* **thinking:** honor explicit "disabled" setting over client requests ([#562](https://github.com/rynfar/meridian/issues/562)) ([45e08a9](https://github.com/rynfar/meridian/commit/45e08a919cb442bde2aff57547bc14b3a421a466))
+
+## [1.44.1](https://github.com/rynfar/meridian/compare/meridian-v1.44.0...meridian-v1.44.1) (2026-06-25)
+
+
+### Bug Fixes
+
+* implement passthrough for the pi adapter ([#544](https://github.com/rynfar/meridian/issues/544)) ([dc1bf2f](https://github.com/rynfar/meridian/commit/dc1bf2f2384c39fef98d63b051119b457149032f))
+
+## [1.44.0](https://github.com/rynfar/meridian/compare/meridian-v1.43.0...meridian-v1.44.0) (2026-06-16)
+
+
+### Features
+
+* **effort:** accept reasoning_effort end-to-end (OpenAI translation + validation) ([#536](https://github.com/rynfar/meridian/issues/536)) ([bf38f2b](https://github.com/rynfar/meridian/commit/bf38f2bfdf6e2005b0367b337272151b8f531110))
+* **profiles:** add headless OAuth code flow ([#504](https://github.com/rynfar/meridian/issues/504)) ([28f6a01](https://github.com/rynfar/meridian/commit/28f6a01c153de03cf7c3737a26daf9ab38f1cb65))
+
+
+### Bug Fixes
+
+* **docker:** match meridian-v* release tags for image builds ([#507](https://github.com/rynfar/meridian/issues/507)) ([186b268](https://github.com/rynfar/meridian/commit/186b2684a66711389af1fd6bdab92969f0ed1b29))
+* **logging:** gate [PROXY] operational stderr behind config.silent ([#537](https://github.com/rynfar/meridian/issues/537)) ([e69a8db](https://github.com/rynfar/meridian/commit/e69a8db71c04c8e3b0ab8249835619df413d5d85))
+* **openai:** don't inject claude_code preset on /v1/chat/completions ([#533](https://github.com/rynfar/meridian/issues/533)) ([1e8ddd3](https://github.com/rynfar/meridian/commit/1e8ddd3e59ea7e2ac54b837f4ed3e71cabe250e0))
+* **profiles:** refresh selected profile credentials ([#500](https://github.com/rynfar/meridian/issues/500)) ([c389ac1](https://github.com/rynfar/meridian/commit/c389ac1f679e475f8c7e7036bf7f74a6a874d12e))
+* **server:** install uncaughtException/unhandledRejection handlers for library consumers ([#505](https://github.com/rynfar/meridian/issues/505)) ([8b77143](https://github.com/rynfar/meridian/commit/8b77143f8f0762d92da2c5a4adec23ee4415c11d))
+* **setup:** never overwrite opencode.json; merge non-destructively (closes [#519](https://github.com/rynfar/meridian/issues/519)) ([#538](https://github.com/rynfar/meridian/issues/538)) ([8c5ad3e](https://github.com/rynfar/meridian/commit/8c5ad3e057c08e732cd8078f575455d6d0600cfb))
+* **tokenRefresh:** silence scheduled refresh log ([#518](https://github.com/rynfar/meridian/issues/518)) ([da722a3](https://github.com/rynfar/meridian/commit/da722a397ff5b39e946bf5012b924323fb199c1e))
+* Windows build + partial-overlap export dedup ([#510](https://github.com/rynfar/meridian/issues/510)) ([619a582](https://github.com/rynfar/meridian/commit/619a582db221fd425f16afb0fd5536e58a302a36))
+
 ## [1.43.0](https://github.com/rynfar/meridian/compare/meridian-v1.42.1...meridian-v1.43.0) (2026-05-29)
 
 

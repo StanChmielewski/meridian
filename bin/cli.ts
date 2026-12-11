@@ -29,6 +29,11 @@ Commands:
   profile          Manage Claude account profiles (add, list, switch, remove)
   refresh-token    Refresh the Claude Code OAuth token
 
+Setup options:
+  --v1                         Install the OpenCode V1 plugin
+  --v2                         Install the pinned OpenCode V2 beta plugin
+  --opencode-bin <executable>  Probe this OpenCode executable
+
 Options:
   -v, --version   Show version
   -h, --help      Show this help
@@ -38,6 +43,8 @@ Environment variables:
   MERIDIAN_HOST                     Host to bind to (default: 127.0.0.1)
   MERIDIAN_PASSTHROUGH              Enable passthrough mode (tools forwarded to client)
   MERIDIAN_IDLE_TIMEOUT_SECONDS     Idle timeout in seconds (default: 120)
+  MERIDIAN_PLUGIN_DIR               Plugin auto-discovery directory (default: ~/.config/meridian/plugins)
+  MERIDIAN_PLUGIN_CONFIG            Plugin manifest path (default: ~/.config/meridian/plugins.json)
 
 See https://github.com/rynfar/meridian for full documentation.`)
   process.exit(0)
@@ -47,37 +54,115 @@ if (args[0] === "profile") {
   const { profileAdd, profileAddOauthToken, profileList, profileRemove, profileSwitch, profileLogin, profileHelp } = await import("../src/proxy/profileCli")
   const subcommand = args[1]
   const profileId = args[2]
+  const headless = args.includes("--headless")
 
   if (subcommand === "add" && profileId) {
     const oauthFlagIdx = args.indexOf("--oauth-token", 3)
     if (oauthFlagIdx >= 0) {
       const tokenArg = args[oauthFlagIdx + 1]
-      await profileAddOauthToken(profileId, tokenArg)
+      await profileAddOauthToken(profileId, tokenArg?.startsWith("--") ? undefined : tokenArg)
     } else {
-      profileAdd(profileId)
+      await profileAdd(profileId, { headless })
     }
   }
   else if (subcommand === "list" || subcommand === "ls") profileList()
   else if (subcommand === "remove" && profileId) profileRemove(profileId)
   else if (subcommand === "switch" && profileId) await profileSwitch(profileId)
-  else if (subcommand === "login" && profileId) profileLogin(profileId)
+  else if (subcommand === "login" && profileId) await profileLogin(profileId, { headless })
   else profileHelp()
   process.exit(0)
 }
 
 if (args[0] === "setup") {
-  const { findPluginPath, runSetup } = await import("../src/proxy/setup")
-  const pluginPath = findPluginPath(import.meta.url)
-  const result = runSetup(pluginPath)
+  const {
+    detectOpenCodeGeneration,
+    DuplicateMeridianConfigError,
+    MissingV2PluginError,
+    pluginPathForGeneration,
+    runSetup,
+    SUPPORTED_OPENCODE_V2_VERSIONS,
+    UnparseableConfigError,
+  } = await import("../src/proxy/setup")
 
+  const forceV1 = args.includes("--v1")
+  const forceV2 = args.includes("--v2")
+  if (forceV1 && forceV2) {
+    console.error("Choose only one OpenCode generation: --v1 or --v2")
+    process.exit(1)
+  }
+
+  const binaryIndex = args.indexOf("--opencode-bin")
+  const binary = binaryIndex >= 0 ? args[binaryIndex + 1] : undefined
+  if (binaryIndex >= 0 && (!binary || binary.startsWith("--"))) {
+    console.error("--opencode-bin requires an executable path")
+    process.exit(1)
+  }
+
+  const environmentBinary = process.env.OPENCODE_BIN
+  const commands = binary
+    ? [binary]
+    : environmentBinary ? [environmentBinary]
+    : forceV2 ? ["opencode2", "opencode"] : undefined
+  const detected = forceV1
+    ? { generation: "v1" as const }
+    : detectOpenCodeGeneration(commands)
+
+  if (!forceV1 && (binary || environmentBinary) && !detected.version) {
+    console.error(`Could not read a supported OpenCode version from ${binary ?? environmentBinary}.`)
+    process.exit(1)
+  }
+  if (forceV2 && detected.generation !== "v2") {
+    console.error("Could not find an OpenCode V2 beta. Install the pinned beta or pass --opencode-bin <path>.")
+    process.exit(1)
+  }
+  if (detected.generation === "v2" && !SUPPORTED_OPENCODE_V2_VERSIONS.has(detected.version ?? "")) {
+    console.error(`OpenCode V2 ${detected.version ?? "unknown"} is not supported by this Meridian build.`)
+    console.error(`Install a supported OpenCode beta (${[...SUPPORTED_OPENCODE_V2_VERSIONS].join(", ")}), then re-run meridian setup --v2.`)
+    process.exit(1)
+  }
+
+  let pluginPath: string
+  try {
+    pluginPath = pluginPathForGeneration(import.meta.url, detected.generation)
+  } catch (err) {
+    if (err instanceof MissingV2PluginError) {
+      console.error(`OpenCode V2 plugin bundle is missing: ${err.expectedPath}`)
+      console.error("Reinstall Meridian, then re-run meridian setup --v2.")
+      process.exit(1)
+    }
+    throw err
+  }
+
+  let result
+  try {
+    result = runSetup(pluginPath, undefined, detected.generation)
+  } catch (err) {
+    if (err instanceof UnparseableConfigError) {
+      console.error(`\x1b[31m✗ Could not parse ${err.configPath}\x1b[0m`)
+      console.error("  Your config was left untouched. Fix the syntax error, then re-run")
+      console.error(`  'meridian setup' — or add this plugin manually:`)
+      console.error(`    "plugin": ["${pluginPath}"]`)
+      process.exit(1)
+    }
+    if (err instanceof DuplicateMeridianConfigError) {
+      console.error("\x1b[31m✗ Meridian is already present in the other OpenCode config file\x1b[0m")
+      console.error(`  OpenCode loads both ${err.configPath} and ${err.siblingPath}.`)
+      console.error(`  Remove the Meridian entry from ${err.siblingPath}, then re-run 'meridian setup'.`)
+      console.error("  Both files were left untouched.")
+      process.exit(1)
+    }
+    throw err
+  }
+
+  const generationLabel = detected.generation === "v2" ? "OpenCode V2" : "OpenCode V1"
   if (result.alreadyConfigured) {
-    console.log(`\x1b[32m✓ Meridian plugin already configured\x1b[0m`)
+    console.log(`\x1b[32m✓ Meridian plugin already configured for ${generationLabel}\x1b[0m`)
     console.log(`  ${result.configPath}`)
   } else {
     if (result.removedStale.length > 0) {
       console.log(`  Removed ${result.removedStale.length} stale plugin entr${result.removedStale.length === 1 ? "y" : "ies"}`)
     }
-    console.log(`\x1b[32m✓ Meridian plugin configured\x1b[0m`)
+    console.log(`\x1b[32m✓ Meridian plugin configured for ${generationLabel}\x1b[0m`)
     console.log(`  Config: ${result.configPath}`)
     console.log(`  Plugin: ${result.pluginPath}`)
     if (!result.created) {
@@ -102,17 +187,16 @@ if (args[0] === "refresh-token") {
 const exec = promisify(execCallback)
 const execFile = promisify(execFileCallback)
 
-// Prevent SDK subprocess crashes from killing the proxy
-process.on("uncaughtException", (err) => {
-  console.error(`[PROXY] Uncaught exception (recovered): ${err.message}`)
-})
-process.on("unhandledRejection", (reason) => {
-  console.error(`[PROXY] Unhandled rejection (recovered): ${reason instanceof Error ? reason.message : reason}`)
-})
+// Process error handlers (SDK subprocess crash recovery, socket EPIPE, etc.)
+// are installed by startProxyServer when `installProcessErrorHandlers: true`
+// is passed below. Library consumers can either pass the same flag or call
+// `installProxyProcessErrorHandlers()` directly.
 
 const port = parseInt(process.env.MERIDIAN_PORT ?? process.env.CLAUDE_PROXY_PORT ?? "3456", 10)
 const host = process.env.MERIDIAN_HOST ?? process.env.CLAUDE_PROXY_HOST ?? "127.0.0.1"
 const idleTimeoutSeconds = parseInt(process.env.MERIDIAN_IDLE_TIMEOUT_SECONDS ?? process.env.CLAUDE_PROXY_IDLE_TIMEOUT_SECONDS ?? "120", 10)
+const pluginDir = process.env.MERIDIAN_PLUGIN_DIR
+const pluginConfigPath = process.env.MERIDIAN_PLUGIN_CONFIG
 
 // Load profile configuration:
 //   1. MERIDIAN_PROFILES env var (JSON array) — takes precedence
@@ -190,7 +274,7 @@ export async function runCli(
     enableDiskProfileDiscovery()
   }
 
-  const proxy = await start({ port, host, idleTimeoutSeconds, profiles, defaultProfile, version })
+  const proxy = await start({ port, host, idleTimeoutSeconds, pluginDir, pluginConfigPath, profiles, defaultProfile, version, installProcessErrorHandlers: true })
 
   // Handle EADDRINUSE — preserve CLI behavior of exiting on port conflict
   proxy.server.on("error", (error: NodeJS.ErrnoException) => {
@@ -198,6 +282,33 @@ export async function runCli(
       process.exit(1)
     }
   })
+
+  // Graceful shutdown: close() itself drains in-flight requests (bounded by
+  // MERIDIAN_SHUTDOWN_GRACE_MS) before releasing the port — see close() in
+  // startProxyServer. This handler just owns the process-exit decision, since
+  // only the CLI (not a library consumer embedding startProxyServer) should
+  // ever call process.exit() on a signal.
+  let shuttingDown = false
+  const handleShutdownSignal = (signal: NodeJS.Signals) => {
+    if (shuttingDown) {
+      // Second signal = force. The drain window is up to 30s and a wedged
+      // stream can hold it open for all of it; swallowing every later signal
+      // made the process unkillable by Ctrl-C or a supervisor's retry, short
+      // of SIGKILL. First signal drains, second one gives up.
+      console.log(`\n[meridian] Received ${signal} again, exiting immediately.`)
+      process.exit(130)
+    }
+    shuttingDown = true
+    console.log(`\n[meridian] Received ${signal}, shutting down gracefully...`)
+    proxy.close()
+      .then(() => process.exit(0))
+      .catch((err) => {
+        console.error(`[meridian] Error during shutdown: ${err instanceof Error ? err.message : err}`)
+        process.exit(1)
+      })
+  }
+  process.on("SIGTERM", handleShutdownSignal)
+  process.on("SIGINT", handleShutdownSignal)
 }
 
 if (import.meta.main) {

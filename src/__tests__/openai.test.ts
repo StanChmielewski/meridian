@@ -101,6 +101,21 @@ describe("translateOpenAiToAnthropic", () => {
     expect(result!.system).toContain("assistant: 4")
   })
 
+  it("preserves append-only history for keyed Jcode sessions", () => {
+    const result = translateOpenAiToAnthropic({
+      messages: [
+        { role: "system", content: "stable system" },
+        { role: "user", content: "Turn 1" },
+        { role: "assistant", content: "Answer 1" },
+        { role: "user", content: "Turn 2" },
+      ],
+    }, { preserveConversationHistory: true })
+
+    expect(result?.system).toBe("stable system")
+    expect(result?.messages.map(message => message.role)).toEqual(["user", "assistant", "user"])
+    expect(result?.system).not.toContain("<conversation_history>")
+  })
+
   it("prepends system message before conversation history", () => {
     const result = translateOpenAiToAnthropic({
       messages: [
@@ -114,11 +129,11 @@ describe("translateOpenAiToAnthropic", () => {
     expect(result!.system).toContain("<conversation_history>")
   })
 
-  it("defaults model to claude-sonnet-4-6", () => {
+  it("defaults model to the canonical Sonnet", () => {
     const result = translateOpenAiToAnthropic({
       messages: [{ role: "user", content: "Hi" }],
     })
-    expect(result!.model).toBe("claude-sonnet-4-6")
+    expect(result!.model).toBe("claude-sonnet-5")
   })
 
   it("passes through specified model", () => {
@@ -252,6 +267,47 @@ describe("translateOpenAiToAnthropic", () => {
       content: [
         { type: "text", text: "describe this" },
         { type: "text", text: "[Unsupported image_url omitted: only data URLs are currently supported]" },
+      ],
+    }])
+  })
+
+  // The Anthropic API accepts only jpeg/png/gif/webp. Forwarding anything else
+  // fails upstream with an opaque error, so an unsupported type is treated the
+  // same as a remote URL: omitted, with the surrounding text preserved.
+  it("omits data URLs whose media type the API does not accept", () => {
+    const result = translateOpenAiToAnthropic({
+      messages: [{
+        role: "user",
+        content: [
+          { type: "text", text: "describe this" },
+          { type: "image_url", image_url: { url: "data:image/svg+xml;base64,PHN2Zz4=" } },
+        ],
+      }],
+    })
+
+    expect(result!.messages).toEqual([{
+      role: "user",
+      content: [
+        { type: "text", text: "describe this" },
+        { type: "text", text: "[Unsupported image_url omitted: only data URLs are currently supported]" },
+      ],
+    }])
+  })
+
+  // `image/jpg` is a widespread misspelling in real data URLs; the API knows
+  // only `image/jpeg`, so normalize instead of dropping a valid image.
+  it("normalizes the image/jpg misspelling to image/jpeg", () => {
+    const result = translateOpenAiToAnthropic({
+      messages: [{
+        role: "user",
+        content: [{ type: "image_url", image_url: { url: "data:image/JPG;base64,abc123" } }],
+      }],
+    })
+
+    expect(result!.messages).toEqual([{
+      role: "user",
+      content: [
+        { type: "image", source: { type: "base64", media_type: "image/jpeg", data: "abc123" } },
       ],
     }])
   })
@@ -676,6 +732,99 @@ describe("translateOpenAiToAnthropic", () => {
     expect(result!.tools).toHaveLength(1)
     expect(result!.tools![0]!.description).toBe("")
   })
+
+  // --- structured output ---
+
+  const personSchema = {
+    type: "object",
+    properties: { name: { type: "string" } },
+    required: ["name"],
+  }
+
+  it("maps response_format json_schema to output_config.format", () => {
+    const result = translateOpenAiToAnthropic({
+      messages: [{ role: "user", content: "hi" }],
+      response_format: {
+        type: "json_schema",
+        json_schema: { name: "person", schema: personSchema, strict: true },
+      },
+    })
+    // `name` and `strict` have no Anthropic equivalent and are dropped: the
+    // SDK always validates, which is never weaker than strict asked for.
+    expect(result!.output_config).toEqual({
+      format: { type: "json_schema", schema: personSchema },
+    })
+  })
+
+  it("keeps response_format alongside output_config.effort", () => {
+    const result = translateOpenAiToAnthropic({
+      messages: [{ role: "user", content: "hi" }],
+      output_config: { effort: "high" },
+      response_format: { type: "json_schema", json_schema: { schema: personSchema } },
+    })
+    expect(result!.output_config).toEqual({
+      effort: "high",
+      format: { type: "json_schema", schema: personSchema },
+    })
+  })
+
+  it("passes through an Anthropic-shaped output_config.format unchanged", () => {
+    const format = { type: "json_schema", schema: personSchema }
+    const result = translateOpenAiToAnthropic({
+      messages: [{ role: "user", content: "hi" }],
+      output_config: { format },
+    })
+    expect(result!.output_config).toEqual({ format })
+  })
+
+  it("forwards json_object intact so the boundary can reject it", () => {
+    // Not widened into a permissive schema: Anthropic has no schema-less JSON
+    // mode, and accepting it here would promise an enforcement never applied.
+    const result = translateOpenAiToAnthropic({
+      messages: [{ role: "user", content: "hi" }],
+      response_format: { type: "json_object" },
+    })
+    expect(result!.output_config).toEqual({ format: { type: "json_object" } })
+  })
+
+  it("treats response_format text as no constraint", () => {
+    const result = translateOpenAiToAnthropic({
+      messages: [{ role: "user", content: "hi" }],
+      response_format: { type: "text" },
+    })
+    expect(result!.output_config).toBeUndefined()
+  })
+
+  // Clients that serialize an unset optional as JSON null rather than omitting
+  // the key must behave as if it were absent. This threw a TypeError out of the
+  // /v1/chat/completions handler, which has no try/catch — a 500 on a request
+  // that worked fine before structured output landed.
+  it("treats an explicit null response_format as omission", () => {
+    const result = translateOpenAiToAnthropic({
+      messages: [{ role: "user", content: "hi" }],
+      response_format: null,
+    } as unknown as Parameters<typeof translateOpenAiToAnthropic>[0])
+    expect(result!.output_config).toBeUndefined()
+  })
+
+  it("keeps output_config.effort when response_format is null", () => {
+    const result = translateOpenAiToAnthropic({
+      messages: [{ role: "user", content: "hi" }],
+      response_format: null,
+      output_config: { effort: "high" },
+    } as unknown as Parameters<typeof translateOpenAiToAnthropic>[0])
+    expect(result!.output_config).toEqual({ effort: "high" })
+  })
+
+  // Forwarded rather than dropped, so the boundary check rejects it with a 400
+  // naming the client's own field instead of silently ignoring the request.
+  it("forwards a non-object response_format for rejection downstream", () => {
+    const result = translateOpenAiToAnthropic({
+      messages: [{ role: "user", content: "hi" }],
+      response_format: "json_schema",
+    } as unknown as Parameters<typeof translateOpenAiToAnthropic>[0])
+    expect(result!.output_config?.format).toBe("json_schema")
+  })
 })
 
 // ---------------------------------------------------------------------------
@@ -702,6 +851,30 @@ describe("translateAnthropicToOpenAi", () => {
     expect(result.usage.prompt_tokens).toBe(10)
     expect(result.usage.completion_tokens).toBe(5)
     expect(result.usage.total_tokens).toBe(15)
+    expect(result.usage.prompt_tokens_details).toEqual({ cached_tokens: 0, cache_write_tokens: 0 })
+  })
+
+  it("includes cache reads and writes in prompt usage", () => {
+    const result = translateAnthropicToOpenAi(
+      {
+        content: [{ type: "text", text: "Cached answer" }],
+        stop_reason: "end_turn",
+        usage: {
+          input_tokens: 23,
+          output_tokens: 41,
+          cache_read_input_tokens: 900,
+          cache_creation_input_tokens: 77,
+        },
+      },
+      ID, MODEL, CREATED,
+    )
+
+    expect(result.usage).toEqual({
+      prompt_tokens: 1000,
+      completion_tokens: 41,
+      total_tokens: 1041,
+      prompt_tokens_details: { cached_tokens: 900, cache_write_tokens: 77 },
+    })
   })
 
   it("maps max_tokens stop_reason to length finish_reason", () => {
@@ -1149,6 +1322,90 @@ describe("createSseTranslator", () => {
     expect(chunks[4]!.choices[0]!.delta.tool_calls![0]!.index).toBe(0)
     expect(chunks[5]!.choices[0]!.finish_reason).toBe("tool_calls")
   })
+
+  it("buildUsageChunk returns null when includeUsage was not requested", () => {
+    const translate = createSseTranslator(CTX)
+    translate({ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { input_tokens: 10, output_tokens: 5 } })
+    expect(translate.buildUsageChunk()).toBeNull()
+  })
+
+  it("buildUsageChunk returns null when no message_delta.usage was observed", () => {
+    const translate = createSseTranslator({ ...CTX, includeUsage: true })
+    translate({ type: "message_delta", delta: { stop_reason: "end_turn" } })
+    expect(translate.buildUsageChunk()).toBeNull()
+  })
+
+  it("buildUsageChunk returns a populated trailing chunk with empty choices when requested", () => {
+    const translate = createSseTranslator({ ...CTX, includeUsage: true })
+    translate({ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { input_tokens: 132, output_tokens: 37 } })
+    const chunk = translate.buildUsageChunk()
+    expect(chunk).not.toBeNull()
+    expect(chunk!.choices).toEqual([])
+    expect(chunk!.usage).toEqual({
+      prompt_tokens: 132,
+      completion_tokens: 37,
+      total_tokens: 169,
+      prompt_tokens_details: { cached_tokens: 0, cache_write_tokens: 0 },
+    })
+  })
+
+  it("buildUsageChunk uses message_start usage when message_delta omits usage", () => {
+    const translate = createSseTranslator({ ...CTX, includeUsage: true })
+    translate({
+      type: "message_start",
+      message: {
+        id: "msg_1",
+        usage: {
+          input_tokens: 23,
+          output_tokens: 3,
+          cache_read_input_tokens: 900,
+          cache_creation_input_tokens: 77,
+        },
+      },
+    })
+    translate({ type: "message_delta", delta: { stop_reason: "end_turn" } })
+
+    expect(translate.buildUsageChunk()!.usage).toEqual({
+      prompt_tokens: 1000,
+      completion_tokens: 3,
+      total_tokens: 1003,
+      prompt_tokens_details: { cached_tokens: 900, cache_write_tokens: 77 },
+    })
+  })
+
+  it("buildUsageChunk preserves start fields and applies cumulative delta overrides", () => {
+    const translate = createSseTranslator({ ...CTX, includeUsage: true })
+    translate({
+      type: "message_start",
+      message: {
+        id: "msg_1",
+        usage: {
+          input_tokens: 23,
+          output_tokens: 0,
+          cache_read_input_tokens: 900,
+          cache_creation_input_tokens: 77,
+        },
+      },
+    })
+    translate({ type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 17 } })
+    expect(translate.buildUsageChunk()!.usage).toEqual({
+      prompt_tokens: 1000,
+      completion_tokens: 17,
+      total_tokens: 1017,
+      prompt_tokens_details: { cached_tokens: 900, cache_write_tokens: 77 },
+    })
+    translate({
+      type: "message_delta",
+      delta: { stop_reason: "end_turn" },
+      usage: { input_tokens: 25, output_tokens: 41, cache_read_input_tokens: 910 },
+    })
+    expect(translate.buildUsageChunk()!.usage).toEqual({
+      prompt_tokens: 1012,
+      completion_tokens: 41,
+      total_tokens: 1053,
+      prompt_tokens_details: { cached_tokens: 910, cache_write_tokens: 77 },
+    })
+  })
 })
 
 // ---------------------------------------------------------------------------
@@ -1156,25 +1413,40 @@ describe("createSseTranslator", () => {
 // ---------------------------------------------------------------------------
 
 describe("buildModelList", () => {
-  it("returns 4 models", () => {
-    expect(buildModelList(true).length).toBe(5)
-    expect(buildModelList(false).length).toBe(5)
+  it("returns 9 models", () => {
+    expect(buildModelList(true).length).toBe(9)
+    expect(buildModelList(false).length).toBe(9)
   })
 
-  it("includes opus-4-6, opus-4-7, and opus-4-8 for UI pickers", () => {
+  it("includes current and legacy Fable plus the supported Sonnet and Opus models for UI pickers", () => {
     const ids = buildModelList(true).map(m => m.id)
+    expect(ids).toContain("claude-sonnet-5")
+    expect(ids).toContain("claude-fable-5-1")
+    expect(ids).toContain("claude-fable-5")
+    expect(ids).toContain("claude-opus-5")
     expect(ids).toContain("claude-opus-4-6")
     expect(ids).toContain("claude-opus-4-7")
     expect(ids).toContain("claude-opus-4-8")
   })
 
+  it("Max subscription gets 1M context for every Fable version, 200k otherwise", () => {
+    for (const id of ["claude-fable-5-1", "claude-fable-5"]) {
+      const fableMax = buildModelList(true).find(m => m.id === id)!
+      const fableFree = buildModelList(false).find(m => m.id === id)!
+      expect(fableMax.context_window).toBe(1_000_000)
+      expect(fableFree.context_window).toBe(200_000)
+    }
+  })
+
   it("Max subscription gets 1M context for all opus variants, 200k for sonnet", () => {
     const models = buildModelList(true)
     const sonnet = models.find(m => m.id === "claude-sonnet-4-6")!
+    const opus5 = models.find(m => m.id === "claude-opus-5")!
     const opus46 = models.find(m => m.id === "claude-opus-4-6")!
     const opus47 = models.find(m => m.id === "claude-opus-4-7")!
     const opus48 = models.find(m => m.id === "claude-opus-4-8")!
     expect(sonnet.context_window).toBe(200_000)
+    expect(opus5.context_window).toBe(1_000_000)
     expect(opus46.context_window).toBe(1_000_000)
     expect(opus47.context_window).toBe(1_000_000)
     expect(opus48.context_window).toBe(1_000_000)
@@ -1183,13 +1455,43 @@ describe("buildModelList", () => {
   it("non-Max gets 200k context for sonnet and all opus variants", () => {
     const models = buildModelList(false)
     const sonnet = models.find(m => m.id === "claude-sonnet-4-6")!
+    const opus5 = models.find(m => m.id === "claude-opus-5")!
     const opus46 = models.find(m => m.id === "claude-opus-4-6")!
     const opus47 = models.find(m => m.id === "claude-opus-4-7")!
     const opus48 = models.find(m => m.id === "claude-opus-4-8")!
     expect(sonnet.context_window).toBe(200_000)
+    expect(opus5.context_window).toBe(200_000)
     expect(opus46.context_window).toBe(200_000)
     expect(opus47.context_window).toBe(200_000)
     expect(opus48.context_window).toBe(200_000)
+  })
+
+  // #498: Home Assistant 2026.5's Anthropic integration reads
+  // capabilities.image_input to decide whether image attachments are allowed;
+  // an absent capabilities field rejected all images locally.
+  it("populates capabilities on every model (image_input.supported)", () => {
+    for (const model of buildModelList(true)) {
+      expect(model.capabilities).toBeDefined()
+      expect(model.capabilities!.image_input.supported).toBe(true)
+      expect(model.capabilities!.pdf_input.supported).toBe(true)
+    }
+  })
+
+  it("matches the Anthropic Models API capabilities shape", () => {
+    const caps = buildModelList(true)[0]!.capabilities!
+    // Top-level capability groups present per the /v1/models schema.
+    expect(caps.batch.supported).toBe(true)
+    expect(caps.citations.supported).toBe(true)
+    expect(caps.code_execution.supported).toBe(true)
+    expect(caps.structured_outputs.supported).toBe(true)
+    // Nested groups carry their own `supported` flag plus sub-strategies.
+    expect(caps.context_management.supported).toBe(true)
+    expect(caps.context_management.clear_tool_uses_20250919.supported).toBe(true)
+    expect(caps.effort.supported).toBe(true)
+    expect(caps.effort.high.supported).toBe(true)
+    expect(caps.thinking.supported).toBe(true)
+    expect(caps.thinking.types.adaptive.supported).toBe(true)
+    expect(caps.thinking.types.enabled.supported).toBe(true)
   })
 
   it("haiku is always 200k regardless of subscription", () => {

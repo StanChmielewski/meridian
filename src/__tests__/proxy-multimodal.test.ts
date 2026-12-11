@@ -6,11 +6,14 @@
  */
 
 import { describe, it, expect, mock, beforeEach, afterEach } from "bun:test"
-import { assistantMessage } from "./helpers"
+import { installSdkMock } from "./sdkMock"
+import { installLoggerMock } from "./loggerMock"
+import { installMcpToolsMock } from "./mcpToolsMock"
+import { assistantMessage, resolveMockSdkSessionId } from "./helpers"
 
 let capturedQueryParams: any = null
 
-mock.module("@anthropic-ai/claude-agent-sdk", () => ({
+installSdkMock(() => ({
   query: (params: any) => {
     capturedQueryParams = params
     return (async function* () {
@@ -25,20 +28,20 @@ mock.module("@anthropic-ai/claude-agent-sdk", () => ({
           stop_reason: "end_turn",
           usage: { input_tokens: 10, output_tokens: 5 },
         },
-        session_id: "sess-1",
+        session_id: resolveMockSdkSessionId(params.options, "sess-1"),
       }
     })()
   },
   createSdkMcpServer: () => ({ type: "sdk", name: "test", instance: {} }),
   tool: () => ({}),
-}))
+}), "proxy-multimodal.test.ts")
 
-mock.module("../logger", () => ({
+installLoggerMock(() => ({
   claudeLog: () => {},
   withClaudeLogContext: (_ctx: any, fn: any) => fn(),
 }))
 
-mock.module("../mcpTools", () => ({
+installMcpToolsMock(() => ({
   createOpencodeMcpServer: () => ({ type: "sdk", name: "opencode", instance: {} }),
 }))
 
@@ -190,6 +193,42 @@ describe("Multimodal content", () => {
     expect(multimodalUserMsg.message.content.some((b: any) => b.type === "image")).toBe(true)
   })
 
+  it("consolidates a mid-history image onto the final user turn so the SDK sees it (#553)", async () => {
+    const app = createTestApp()
+    await (await post(app, {
+      model: "claude-sonnet-4-5",
+      max_tokens: 1024,
+      stream: false,
+      messages: [
+        { role: "user", content: [{ type: "text", text: "read /tmp/test.png" }] },
+        { role: "assistant", content: [{ type: "tool_use", id: "toolu_1", name: "read", input: { path: "/tmp/test.png" } }] },
+        {
+          role: "user",
+          content: [
+            { type: "tool_result", tool_use_id: "toolu_1", content: [
+              { type: "text", text: "Read image file [image/png]" },
+              { type: "image", source: { type: "base64", media_type: "image/png", data: "IMGDATA" } },
+            ] },
+          ],
+        },
+        { role: "assistant", content: [{ type: "text", text: "Got it." }] },
+        { role: "user", content: [{ type: "text", text: "describe the image" }] },
+      ],
+    })).json()
+
+    const messages: any[] = []
+    for await (const msg of capturedQueryParams.prompt) messages.push(msg)
+
+    const arrayUserTurns = messages.filter((m: any) => Array.isArray(m.message?.content))
+    const lastArrayTurn = arrayUserTurns[arrayUserTurns.length - 1]
+    // The image must ride on the final user turn (what the SDK surfaces), not
+    // the mid-history tool_result turn where it originally sat.
+    expect(lastArrayTurn.message.content.some((b: any) => b.type === "image" && b.source?.data === "IMGDATA")).toBe(true)
+    // And it must not remain on the earlier turn (no duplication / stranding).
+    const midTurns = arrayUserTurns.slice(0, -1)
+    expect(midTurns.some((m: any) => m.message.content.some((b: any) => b.type === "image"))).toBe(false)
+  })
+
   it("should include all message roles in structured messages", async () => {
     const app = createTestApp()
     await (await post(app, {
@@ -209,8 +248,11 @@ describe("Multimodal content", () => {
       messages.push(msg)
     }
 
-    // Should have all 3 messages (system context now in SDK option, not in prompt)
-    expect(messages.length).toBeGreaterThanOrEqual(3)
+    // A complete history is one SDK input, so generation cannot start before
+    // the final turn arrives. All original role content remains present.
+    expect(messages).toHaveLength(1)
+    const replay = JSON.stringify(messages[0].message.content)
+    for (const text of ["look at this", "I see it", "what color is it?"]) expect(replay).toContain(text)
     // All should have the user type wrapper (SDK requirement)
     for (const msg of messages) {
       expect(msg.type).toBe("user")
@@ -266,11 +308,10 @@ describe("Multimodal content", () => {
     })).json()
 
     // System context should be in SDK option, not injected as a structured message
-    expect(capturedQueryParams.options.systemPrompt).toEqual({
-      type: "preset",
-      preset: "claude_code",
-      append: "You are a helpful assistant.",
-    })
+    expect(capturedQueryParams.options.systemPrompt.type).toBe("preset")
+    expect(capturedQueryParams.options.systemPrompt.preset).toBe("claude_code")
+    // Leads with the client's prompt; Meridian's gitStatus note (#694) follows.
+    expect(capturedQueryParams.options.systemPrompt.append).toStartWith("You are a helpful assistant.")
 
     const messages: any[] = []
     for await (const msg of capturedQueryParams.prompt) {

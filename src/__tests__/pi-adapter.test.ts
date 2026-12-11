@@ -11,14 +11,24 @@ describe("piAdapter — identity", () => {
 })
 
 describe("piAdapter.getSessionId", () => {
-  it("always returns undefined — Pi sends no session header", () => {
+  it("returns x-session-affinity when present (orchestrator-supplied session key)", () => {
     const ctx = {
-      req: { header: () => "any-value" },
+      req: {
+        header: (name: string) =>
+          name === "x-session-affinity" ? "worker-run-1" : undefined,
+      },
+    }
+    expect(piAdapter.getSessionId(ctx as any)).toBe("worker-run-1")
+  })
+
+  it("returns undefined without the affinity header — bare pi sends no session header", () => {
+    const ctx = {
+      req: { header: () => undefined },
     }
     expect(piAdapter.getSessionId(ctx as any)).toBeUndefined()
   })
 
-  it("returns undefined even when x-opencode-session is present", () => {
+  it("ignores x-opencode-session (opencode's header is not pi's)", () => {
     const ctx = {
       req: {
         header: (name: string) =>
@@ -240,8 +250,24 @@ describe("piAdapter.buildSystemContextAddendum", () => {
 })
 
 describe("piAdapter.usesPassthrough", () => {
-  it("is not defined — defers to CLAUDE_PROXY_PASSTHROUGH env var", () => {
-    expect(piAdapter.usesPassthrough).toBeUndefined()
+  it("defaults to passthrough mode and honors the disable flags", () => {
+    const original = process.env.MERIDIAN_PASSTHROUGH
+    try {
+      delete process.env.MERIDIAN_PASSTHROUGH
+      expect(piAdapter.usesPassthrough!()).toBe(true)
+
+      process.env.MERIDIAN_PASSTHROUGH = "0"
+      expect(piAdapter.usesPassthrough!()).toBe(false)
+
+      process.env.MERIDIAN_PASSTHROUGH = "false"
+      expect(piAdapter.usesPassthrough!()).toBe(false)
+    } finally {
+      if (original === undefined) {
+        delete process.env.MERIDIAN_PASSTHROUGH
+      } else {
+        process.env.MERIDIAN_PASSTHROUGH = original
+      }
+    }
   })
 })
 
@@ -290,5 +316,64 @@ describe("piAdapter.extractFileChangesFromToolUse", () => {
 
   it("returns empty for null input", () => {
     expect(piAdapter.extractFileChangesFromToolUse!("write", null)).toEqual([])
+  })
+})
+
+
+/**
+ * #734: Oh My Pi carries a stable per-agent session id in metadata.user_id
+ * rather than a header. Without reading it, every OMP request ending in
+ * `user[tool_result]` hit the headerless `isClientDrivenLoop` bypass — no
+ * session key means an independent request, which skips lineage lookup and
+ * starts a fresh SDK session on every tool round.
+ */
+describe("piAdapter.getSessionId — body identity fallback (#734)", () => {
+  const ctx = (headers: Record<string, string> = {}) => ({
+    req: { header: (n: string) => headers[n] },
+  }) as any
+
+  const ompBody = (sessionId: string) => ({
+    metadata: { user_id: JSON.stringify({ session_id: sessionId }) },
+  })
+
+  it("reads the OMP session id from metadata.user_id", () => {
+    expect(piAdapter.getSessionId(ctx(), ompBody("omp-main-1"))).toBe("omp-main-1")
+  })
+
+  it("keeps x-session-affinity authoritative over the body", () => {
+    // Pi's own convention, and an orchestrator-supplied key must keep winning.
+    expect(piAdapter.getSessionId(ctx({ "x-session-affinity": "hdr" }), ompBody("body")))
+      .toBe("hdr")
+  })
+
+  it("returns undefined for a stock Pi client with neither", () => {
+    // The headerless bypass must stay reachable — it is correct for genuinely
+    // concurrent tool loops with no identity at all.
+    expect(piAdapter.getSessionId(ctx(), {})).toBeUndefined()
+    expect(piAdapter.getSessionId(ctx())).toBeUndefined()
+  })
+
+  it("ignores a plain-string user_id, which is not a session declaration", () => {
+    // Anthropic's user_id is a USER identifier; adopting one as a session key
+    // would collide every conversation from that user into one SDK session.
+    expect(piAdapter.getSessionId(ctx(), { metadata: { user_id: "user-123" } })).toBeUndefined()
+  })
+
+  it("ignores a JSON envelope without a session_id", () => {
+    expect(piAdapter.getSessionId(ctx(), { metadata: { user_id: JSON.stringify({ account: "a" }) } }))
+      .toBeUndefined()
+  })
+
+  it("ignores an empty session_id", () => {
+    expect(piAdapter.getSessionId(ctx(), ompBody(""))).toBeUndefined()
+  })
+
+  it("keeps distinct agents on distinct sessions", () => {
+    // OMP gives Main, Advisor and each subagent its own id; that distinctness
+    // is what makes adopting the key safe against the collision the bypass
+    // exists to prevent.
+    const main = piAdapter.getSessionId(ctx(), ompBody("omp-main"))
+    const advisor = piAdapter.getSessionId(ctx(), ompBody("omp-advisor"))
+    expect(main).not.toBe(advisor)
   })
 })

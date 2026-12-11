@@ -1,12 +1,12 @@
 /**
  * SDK feature toggles — per-adapter configuration for Claude Code features.
  *
- * Persisted to ~/.config/meridian/sdk-features.json.
+ * Persisted under MERIDIAN_CONFIG_DIR, defaulting to ~/.config/meridian.
  * Read at request time (no restart needed to pick up changes).
  */
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from "node:fs"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { homedir } from "node:os"
 
 export interface AdapterFeatures {
@@ -26,6 +26,21 @@ export interface AdapterFeatures {
   thinkingPassthrough: boolean
   /** Share memory directory with Claude Code (~/.claude instead of SDK default) */
   sharedMemory: boolean
+  /**
+   * Run the WebFetch domain safety check. Before each fetch the subprocess
+   * sends the target hostname to api.anthropic.com to test it against a
+   * blocklist. Turn off to keep hostnames local; WebFetch then fetches any
+   * URL unchecked, so pair it with tool permissions if that matters.
+   */
+  webFetchPreflight: boolean
+  /**
+   * Load the MCP connectors attached to the account's claude.ai profile
+   * (Drive, Gmail, Calendar, …). Off by default: the calling agent never
+   * negotiated those tools, and they reach third parties through
+   * mcp-proxy.anthropic.com. Ignored in passthrough mode, where the client
+   * executes tools and cannot run one that exists only in the subprocess.
+   */
+  claudeAiConnectors: boolean
   /** Per-request cost cap in USD (0 = disabled) */
   maxBudgetUsd: number
   /** Fallback model when primary fails (empty = disabled) */
@@ -51,6 +66,9 @@ const DEFAULT_FEATURES: AdapterFeatures = {
   thinking: "disabled",
   thinkingPassthrough: false,
   sharedMemory: false,
+  // Matches the subprocess default — opt out, don't opt in.
+  webFetchPreflight: true,
+  claudeAiConnectors: false,
   maxBudgetUsd: 0,
   fallbackModel: "",
   sdkDebug: false,
@@ -70,23 +88,65 @@ const ADAPTER_DEFAULTS: Record<string, Partial<AdapterFeatures>> = {
   passthrough: {
     codeSystemPrompt: false,
   },
+  // The OpenAI-compatible endpoint (/v1/chat/completions) serves generic chat
+  // clients (Open WebUI, LibreChat, curl) that bring their own system prompt.
+  // Default the claude_code preset OFF so their prompt isn't overridden by the
+  // ~28KB Claude Code persona (same rationale as passthrough). Users can flip
+  // it on via the settings UI for explicit opt-in.
+  openai: {
+    codeSystemPrompt: false,
+  },
+  // Jcode supplies its own coding-agent instructions over the generic
+  // OpenAI-compatible endpoint, so the Claude Code preset stays off.
+  jcode: {
+    codeSystemPrompt: false,
+  },
+  // Cherry Studio is a chat client that brings its own system prompt. Default
+  // the ~28KB Claude Code preset OFF (same rationale as openai/passthrough) so
+  // its prompt isn't overridden. WebSearch still works without the preset
+  // (verified). Users can flip it on via the settings UI.
+  cherry: {
+    codeSystemPrompt: false,
+  },
+  // Prime Agent ships ~17-19KB of its own harness doctrine — RLM control
+  // semantics, subagent delegation guidance, continual-harness state. Layering
+  // Claude Code's ~28KB preset on top duplicates and contradicts it, so keep
+  // the preset OFF (same rationale as codex/jcode/cherry). Users can flip it on
+  // via the settings UI.
+  //
+  // Measured rather than assumed: 6 multi-round `ipython` loops per arm, driven
+  // through Meridian with the real captured Prime Agent prompt and tool schema.
+  // Both arms scored identically on what matters — every run called only
+  // `ipython`, ran all three requested steps in order, and finished. The preset
+  // bought nothing, so OFF keeps the behaviour and saves ~28KB per request.
+  // (Both arms also re-ran the final cell in most samples; since it appears
+  // equally with the preset on, it is a property of the task and model, not of
+  // this setting.)
+  prime: {
+    codeSystemPrompt: false,
+  },
+  // Codex CLI endpoint (/v1/responses). Codex ships its own ~21KB harness
+  // instructions; keep the Claude Code preset OFF so they aren't overridden
+  // (same rationale as openai). Passthrough is forced in the adapter itself.
+  codex: {
+    codeSystemPrompt: false,
+  },
 }
 
 function getConfigPath(): string {
-  const dir = join(homedir(), ".config", "meridian")
-  if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
+  const dir = process.env.MERIDIAN_CONFIG_DIR || join(homedir(), ".config", "meridian")
   return join(dir, "sdk-features.json")
 }
 
 let cachedConfig: FeatureConfig | null = null
 let lastReadTime = 0
+let lastReadPath: string | undefined
 const CACHE_TTL_MS = 5000
 
 function readConfig(): FeatureConfig {
   const now = Date.now()
-  if (cachedConfig && now - lastReadTime < CACHE_TTL_MS) return cachedConfig
-
   const path = getConfigPath()
+  if (cachedConfig && lastReadPath === path && now - lastReadTime < CACHE_TTL_MS) return cachedConfig
   try {
     if (existsSync(path)) {
       cachedConfig = JSON.parse(readFileSync(path, "utf-8")) as FeatureConfig
@@ -97,6 +157,7 @@ function readConfig(): FeatureConfig {
     cachedConfig = {}
   }
   lastReadTime = now
+  lastReadPath = path
   return cachedConfig
 }
 
@@ -104,10 +165,12 @@ function writeConfig(config: FeatureConfig): void {
   const path = getConfigPath()
   const tmp = `${path}.tmp`
   try {
+    mkdirSync(dirname(path), { recursive: true })
     writeFileSync(tmp, JSON.stringify(config, null, 2))
     renameSync(tmp, path)
     cachedConfig = config
     lastReadTime = Date.now()
+    lastReadPath = path
   } catch (e) {
     console.error("[sdk-features] write failed:", (e as Error).message)
   }
@@ -130,12 +193,35 @@ export function getFeaturesForAdapter(adapterName: string): AdapterFeatures {
 }
 
 /**
+ * Returns the thinking value the user has *explicitly* configured for an
+ * adapter, or undefined when none is set (i.e. it falls back to defaults).
+ *
+ * The merged result from getFeaturesForAdapter() can't tell an explicit
+ * "disabled" choice apart from the default "disabled" (DEFAULT_FEATURES.thinking
+ * is "disabled"). Those two cases must behave differently: an explicit
+ * "disabled" is an authoritative "no thinking" instruction that overrides client
+ * requests, whereas the default "disabled" is a no-op fallback so clients can
+ * still request thinking per-request. See the thinking resolution in server.ts.
+ */
+export function getExplicitThinking(adapterName: string): AdapterFeatures["thinking"] | undefined {
+  const explicit = readConfig()[adapterName]?.thinking
+  return typeof explicit === "string" && VALID_THINKING_VALUES.has(explicit)
+    ? (explicit as AdapterFeatures["thinking"])
+    : undefined
+}
+
+/**
  * Get the full config for all adapters (for the settings UI).
+ *
+ * The adapter list comes from the adapter registry, not a copy kept here —
+ * see listAdapterNames() for why. Required lazily: this module is imported by
+ * request-path code that has no reason to pull in every adapter definition,
+ * and the registry only matters when the settings UI asks for it.
  */
 export function getAllFeatureConfigs(): Record<string, AdapterFeatures> {
-  const adapters = ["opencode", "crush", "forgecode", "pi", "droid", "passthrough"]
+  const { listAdapterNames } = require("./adapters/detect") as typeof import("./adapters/detect")
   const result: Record<string, AdapterFeatures> = {}
-  for (const name of adapters) {
+  for (const name of listAdapterNames()) {
     result[name] = getFeaturesForAdapter(name)
   }
   return result

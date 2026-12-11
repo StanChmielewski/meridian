@@ -12,8 +12,14 @@ import { droidAdapter } from "./droid"
 import { crushAdapter } from "./crush"
 import { passthroughAdapter } from "./passthrough"
 import { piAdapter } from "./pi"
+import { primeAdapter } from "./prime"
 import { forgeCodeAdapter } from "./forgecode"
 import { claudeCodeAdapter } from "./claudecode"
+import { openAiAdapter } from "./openai"
+import { jcodeAdapter, normalizeJcodeSessionId } from "./jcode"
+import { codexAdapter } from "./codex"
+import { cherryAdapter } from "./cherry"
+import { loadAdapterInstances, matchesInstance, type AdapterInstanceDef } from "../adapterInstances"
 
 const ADAPTER_MAP: Record<string, AgentAdapter> = {
   opencode: openCodeAdapter,
@@ -21,9 +27,46 @@ const ADAPTER_MAP: Record<string, AgentAdapter> = {
   crush: crushAdapter,
   passthrough: passthroughAdapter,
   pi: piAdapter,
+  // Prime Agent — a Pi fork. Its User-Agent in API-key mode is the generic
+  // `Anthropic/JS <version>`, shared with every other Anthropic SDK client, so
+  // there is deliberately no UA heuristic: selection is by this explicit tag
+  // (set in the provider config) or MERIDIAN_DEFAULT_AGENT=prime. Both the
+  // canonical name and the npm package name are accepted.
+  prime: primeAdapter,
+  "prime-agent": primeAdapter,
   forgecode: forgeCodeAdapter,
   "claude-code": claudeCodeAdapter,
   claudecode: claudeCodeAdapter,
+  // Cherry Studio chat client — unblocks the SDK's built-in web search (#481).
+  cherry: cherryAdapter,
+  cherrystudio: cherryAdapter,
+  // Generic OpenAI-compatible endpoint (/v1/chat/completions). Selected via
+  // the x-meridian-agent: openai tag the handler sets on the internal hop.
+  openai: openAiAdapter,
+  // Jcode uses the OpenAI-compatible endpoint with a durable local session ID.
+  jcode: jcodeAdapter,
+  // Codex CLI endpoint (/v1/responses). Forces passthrough — Codex executes
+  // its own tools. Selected via the x-meridian-agent: codex internal tag.
+  codex: codexAdapter,
+}
+
+/**
+ * Every adapter that can be configured, by canonical name.
+ *
+ * Derived from ADAPTER_MAP rather than listed by hand, because a hand-kept
+ * copy has drifted every single time an adapter was added: the settings UI
+ * missed `codex` from #654 until #752, `cherry` from #481 was never
+ * configurable at all, and `claude-code` was missing from the feature config
+ * as well. Nothing failed in any of those cases — the adapter was simply
+ * absent from /settings, which reads as "this has no settings" rather than
+ * as a bug.
+ *
+ * ADAPTER_MAP keys include aliases (`cherrystudio`, `claudecode`), so
+ * canonical names come from `adapter.name` and duplicates collapse. Insertion
+ * order is preserved so the settings page ordering stays stable.
+ */
+export function listAdapterNames(): string[] {
+  return [...new Set(Object.values(ADAPTER_MAP).map(a => a.name))]
 }
 
 const envDefault = process.env.MERIDIAN_DEFAULT_AGENT || ""
@@ -61,18 +104,72 @@ function isLiteLLMRequest(c: Context): boolean {
  * 7. litellm/* UA or x-litellm-* headers   → LiteLLM passthrough adapter
  * 8. Default                                → MERIDIAN_DEFAULT_AGENT env var, or OpenCode
  */
+/**
+ * Materialize an adapter INSTANCE (#476): the base adapter's behavior under
+ * the instance's name, carrying its feature/passthrough overrides. Behavior
+ * keyed by adapter name resolves via baseName (see adapter.ts). Returns
+ * undefined (fall through to built-in detection) when the base is unknown —
+ * a config typo must never break detection.
+ */
+function makeInstanceAdapter(name: string, def: AdapterInstanceDef): AgentAdapter | undefined {
+  const base = ADAPTER_MAP[def.base.toLowerCase()]
+  if (!base) {
+    console.warn(`[meridian] adapter instance "${name}" references unknown base "${def.base}" — ignoring`)
+    return undefined
+  }
+  return {
+    ...base,
+    name,
+    baseName: base.name,
+    ...(def.features ? { instanceFeatures: def.features } : {}),
+    ...(def.passthrough !== undefined ? { instancePassthrough: def.passthrough } : {}),
+  }
+}
+
 export function detectAdapter(c: Context): AgentAdapter {
   const agentOverride = c.req.header("x-meridian-agent")?.toLowerCase()
   if (agentOverride && ADAPTER_MAP[agentOverride]) {
     return ADAPTER_MAP[agentOverride]!
   }
 
-  // OpenCode: plugin injects x-opencode-session; newer versions use x-session-affinity
-  if (c.req.header("x-opencode-session") || c.req.header("x-session-affinity")) {
+  // Adapter instances (#476). Loaded per request (env / TTL-cached file);
+  // {} when unconfigured — the common case, adding zero behavior change.
+  // Precedence: explicit x-meridian-agent (built-in names reserved, checked
+  // above) > instance selected by name > instance match rules > the
+  // built-in heuristic chain below. Match rules outrank built-in User-Agent
+  // heuristics on purpose — redirecting a known client to a custom
+  // configuration is exactly what they exist for.
+  const instances = loadAdapterInstances()
+  const instanceNames = Object.keys(instances)
+  if (instanceNames.length > 0) {
+    if (agentOverride && instances[agentOverride]) {
+      const inst = makeInstanceAdapter(agentOverride, instances[agentOverride]!)
+      if (inst) return inst
+    }
+    for (const name of instanceNames) {
+      if (matchesInstance(instances[name]!, (h) => c.req.header(h))) {
+        const inst = makeInstanceAdapter(name, instances[name]!)
+        if (inst) return inst
+      }
+    }
+  }
+
+  // OpenCode's own plugin injects x-opencode-session. Unambiguous — no other
+  // client sends it — so it outranks every User-Agent heuristic.
+  if (c.req.header("x-opencode-session")) {
     return openCodeAdapter
   }
 
   const userAgent = c.req.header("user-agent") || ""
+
+  // NOTE: Jcode-specific. The User-Agent alone is insufficient because generic
+  // OpenAI clients must retain their existing history-packing behavior.
+  if (
+    userAgent.startsWith("jcode/")
+    && normalizeJcodeSessionId(c.req.header("x-jcode-session"))
+  ) {
+    return jcodeAdapter
+  }
 
   // OpenCode User-Agent: opencode/<version>
   if (userAgent.startsWith("opencode/")) {
@@ -85,6 +182,17 @@ export function detectAdapter(c: Context): AgentAdapter {
 
   if (userAgent.startsWith("Charm-Crush/")) {
     return crushAdapter
+  }
+
+  // x-session-affinity is a generic session-stickiness header, NOT an OpenCode
+  // marker: Crush 0.87 sends it too (alongside x-session-id), and while it was
+  // checked ahead of the User-Agent chain that made every Crush request resolve
+  // to the OpenCode adapter — swapping in OpenCode's transforms, tool config and
+  // session semantics for a client that has its own. It stays as a fallback for
+  // OpenCode builds whose User-Agent isn't recognizable, but only after the
+  // clients that identify themselves unambiguously have had their say.
+  if (c.req.header("x-session-affinity")) {
+    return openCodeAdapter
   }
 
   // Claude Code CLI — `claude-cli/<version>`. Pi (and downstream Pi-based

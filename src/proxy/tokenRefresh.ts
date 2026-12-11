@@ -14,12 +14,12 @@
  * issuing a second network request and racing on the write.
  */
 
-import { execFile as execFileCb } from "child_process"
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from "fs"
-import { homedir, platform, userInfo } from "os"
-import { join, dirname, resolve } from "path"
-import { createHash } from "crypto"
-import { promisify } from "util"
+import { execFile as execFileCb } from "node:child_process"
+import { createHash } from "node:crypto"
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { homedir, platform, userInfo } from "node:os"
+import { dirname, join, resolve } from "node:path"
+import { promisify } from "node:util"
 import { claudeLog } from "../logger"
 
 const execFile = promisify(execFileCb)
@@ -55,6 +55,16 @@ interface OAuthCredentials {
   accessToken: string
   refreshToken: string
   expiresAt: number
+  /**
+   * When the *refresh* token itself stops working — i.e. when the login dies
+   * and an interactive `claude login` becomes mandatory. Written by the CLI at
+   * login; optional because nothing guarantees its presence.
+   *
+   * Distinct from `expiresAt`, which is the ~8h access-token lifetime that the
+   * background scheduler rolls on its own. No amount of refreshing extends
+   * this one unless Anthropic hands back a new value (see `doRefresh`).
+   */
+  refreshTokenExpiresAt?: number
   scopes?: string[]
   subscriptionType?: string
   rateLimitTier?: string
@@ -70,6 +80,8 @@ interface CredentialsFile {
 // ---------------------------------------------------------------------------
 
 export interface CredentialStore {
+  /** Stable identity for in-flight refresh deduplication across store instances. */
+  refreshKey?: string
   read(): Promise<CredentialsFile | null>
   write(credentials: CredentialsFile): Promise<boolean>
 }
@@ -117,6 +129,8 @@ const keychainWasHexByService = new Map<string, boolean>()
 
 function buildMacosStore(serviceName: string): CredentialStore {
   return {
+    refreshKey: `keychain:${serviceName}`,
+
     async read() {
       try {
         const { stdout } = await execFile(
@@ -161,13 +175,16 @@ const macosStore: CredentialStore = buildMacosStore(KEYCHAIN_SERVICE)
 // ---------------------------------------------------------------------------
 
 function buildFileStore(filePath: string): CredentialStore {
+  const absPath = resolve(filePath)
   return {
+    refreshKey: `file:${absPath}`,
+
     async read() {
       try {
-        if (!existsSync(filePath)) return null
-        return JSON.parse(readFileSync(filePath, "utf-8")) as CredentialsFile
+        if (!existsSync(absPath)) return null
+        return JSON.parse(readFileSync(absPath, "utf-8")) as CredentialsFile
       } catch (err) {
-        claudeLog("token_refresh.file_read_failed", { path: filePath, error: String(err) })
+        claudeLog("token_refresh.file_read_failed", { path: absPath, error: String(err) })
         return null
       }
     },
@@ -175,11 +192,11 @@ function buildFileStore(filePath: string): CredentialStore {
     async write(credentials) {
       try {
         // Ensure parent dir exists for non-default paths.
-        mkdirSync(dirname(filePath), { recursive: true })
-        writeFileSync(filePath, serializeCredentials(credentials), "utf-8")
+        mkdirSync(dirname(absPath), { recursive: true })
+        writeFileSync(absPath, serializeCredentials(credentials), "utf-8")
         return true
       } catch (err) {
-        claudeLog("token_refresh.file_write_failed", { path: filePath, error: String(err) })
+        claudeLog("token_refresh.file_write_failed", { path: absPath, error: String(err) })
         return false
       }
     },
@@ -216,8 +233,9 @@ export function credentialsFilePathForProfile(claudeConfigDir?: string): string 
 // OAuth refresh
 // ---------------------------------------------------------------------------
 
-/** In-flight refresh promise — deduplicates concurrent callers. */
-let inflightRefresh: Promise<boolean> | null = null
+/** In-flight refresh promises — deduplicates concurrent callers per credential store. */
+const inflightRefreshByKey = new Map<string, Promise<boolean>>()
+const inflightRefreshByStore = new WeakMap<CredentialStore, Promise<boolean>>()
 
 /**
  * Refresh the Claude Code OAuth access token.
@@ -231,13 +249,27 @@ let inflightRefresh: Promise<boolean> | null = null
  * @param store  Override the credential store (for testing).
  */
 export async function refreshOAuthToken(store?: CredentialStore): Promise<boolean> {
-  if (inflightRefresh) return inflightRefresh
+  const s = store ?? createPlatformCredentialStore()
+  const refreshKey = s.refreshKey
+  if (refreshKey) {
+    const inflight = inflightRefreshByKey.get(refreshKey)
+    if (inflight) return inflight
 
-  inflightRefresh = doRefresh(store ?? createPlatformCredentialStore()).finally(() => {
-    inflightRefresh = null
+    const refresh = doRefresh(s).finally(() => {
+      inflightRefreshByKey.delete(refreshKey)
+    })
+    inflightRefreshByKey.set(refreshKey, refresh)
+    return refresh
+  }
+
+  const inflight = inflightRefreshByStore.get(s)
+  if (inflight) return inflight
+
+  const refresh = doRefresh(s).finally(() => {
+    inflightRefreshByStore.delete(s)
   })
-
-  return inflightRefresh
+  inflightRefreshByStore.set(s, refresh)
+  return refresh
 }
 
 async function doRefresh(store: CredentialStore): Promise<boolean> {
@@ -276,7 +308,14 @@ async function doRefresh(store: CredentialStore): Promise<boolean> {
     return false
   }
 
-  let tokenData: { access_token: string; refresh_token?: string; expires_in?: number; expires_at?: number }
+  let tokenData: {
+    access_token: string
+    refresh_token?: string
+    expires_in?: number
+    expires_at?: number
+    refresh_token_expires_at?: number
+    refresh_token_expires_in?: number
+  }
   try {
     tokenData = await response.json() as typeof tokenData
   } catch (err) {
@@ -289,17 +328,38 @@ async function doRefresh(store: CredentialStore): Promise<boolean> {
     tokenData.expires_at ??
     (tokenData.expires_in ? now + tokenData.expires_in * 1000 : now + 8 * 60 * 60 * 1000)
 
+  // The refresh token is rotated on every refresh, so its expiry may roll
+  // forward too. Anthropic does not currently document returning this. The
+  // previous code preserved any on-disk value through the spread below but
+  // never parsed a new one from the response, so the stored expiry could only
+  // ever be as old as the last interactive login — leaving any countdown built
+  // on it pessimistic. Persist it when offered; keep the previous value when
+  // not, which is the conservative direction (warn early rather than never).
+  const refreshTokenExpiresAtRaw =
+    tokenData.refresh_token_expires_at ??
+    (tokenData.refresh_token_expires_in ? now + tokenData.refresh_token_expires_in * 1000 : undefined)
+  // A refresh that just succeeded proves the refresh token is still valid, so
+  // its expiry must lie in the future. Reject anything else — a seconds-rather
+  // -than-ms value would land in 1970 and read downstream as "login already
+  // expired", turning a healthy proxy into a permanent alert.
+  const refreshTokenExpiresAt =
+    refreshTokenExpiresAtRaw && refreshTokenExpiresAtRaw > now ? refreshTokenExpiresAtRaw : undefined
+
   credentials.claudeAiOauth = {
     ...credentials.claudeAiOauth,
     accessToken: tokenData.access_token,
     refreshToken: tokenData.refresh_token ?? refreshToken,
     expiresAt,
+    ...(refreshTokenExpiresAt ? { refreshTokenExpiresAt } : {}),
   }
 
   const written = await store.write(credentials)
   if (!written) return false
 
-  claudeLog("token_refresh.success", { expiresAt })
+  // Logged so it is observable whether Anthropic ever rolls the refresh-token
+  // window — undefined here means the renewal countdown stays anchored to the
+  // last interactive login.
+  claudeLog("token_refresh.success", { expiresAt, refreshTokenExpiresAt })
   return true
 }
 
@@ -327,6 +387,137 @@ export async function ensureFreshToken(
   if (!expiresAt) return false
   if (expiresAt - Date.now() > bufferMs) return true
   return refreshOAuthToken(s)
+}
+
+/**
+ * Default warning window before the login dies, in days.
+ *
+ * Three, matching the CLI's own `tff` constant — the window outside which it
+ * suppresses the expiry tip entirely. The login only lasts 30 days, so a wider
+ * window would spend a tenth of every cycle in the alerting state and train
+ * the alert to be ignored. Override with MERIDIAN_AUTH_RENEWAL_WARN_DAYS.
+ */
+export const DEFAULT_RENEWAL_WARN_DAYS = 3
+
+/**
+ * Parse the MERIDIAN_AUTH_RENEWAL_WARN_DAYS window, falling back to the
+ * default for anything unusable.
+ *
+ * An explicit finite check rather than `Number(raw) || DEFAULT`: `0` is a
+ * legitimate setting — warn only once the login has actually lapsed — and the
+ * shortcut would swallow it as falsy. Negative windows are rejected too; they
+ * would mean "warn only after the login has been dead for N days", which no
+ * monitor wants.
+ */
+export function resolveRenewalWarnDays(raw: string | undefined): number {
+  const parsed = raw ? Number(raw) : NaN
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : DEFAULT_RENEWAL_WARN_DAYS
+}
+
+export interface AuthRenewalStatus {
+  /** Epoch ms the refresh token stops working, when known. */
+  refreshTokenExpiresAt?: number
+  /** Whole days until then. Negative once it has passed. */
+  daysUntilRenewal?: number
+  /** True once inside the warning window — the field monitors should alert on. */
+  renewalRequiredSoon: boolean
+}
+
+/**
+ * Report how long the *login* has left, as opposed to the access token.
+ *
+ * This is the signal behind Claude Code's "your login expires in N days"
+ * warning: when the refresh token dies, the background scheduler can no longer
+ * keep the proxy alive and someone must run `claude login` interactively.
+ * Nothing in the automated path recovers from it.
+ *
+ * `renewalRequiredSoon` stays false when the expiry is unknown — an absent
+ * field is not evidence of an imminent problem, and alerting on it would fire
+ * on every deployment that predates the CLI writing it.
+ */
+/**
+ * How long a read of the refresh-token expiry stays fresh.
+ *
+ * `/health` is hot: the dashboard polls it every 10s per open page, plugin
+ * health checks hit it, and external monitors poll it too. On macOS a
+ * credential-store read spawns `/usr/bin/security find-generic-password`, so
+ * reading per request means a subprocess per poll — for a value that moves on
+ * a ~30-day cadence. Five minutes is far shorter than any meaningful change to
+ * the login window and still collapses ~97% of the reads.
+ */
+const RENEWAL_EXPIRY_TTL_MS = 5 * 60_000
+
+const renewalExpiryCache = new Map<string, { value: number | undefined; at: number }>()
+const renewalExpiryInflight = new Map<string, Promise<number | undefined>>()
+
+/** Drop cached refresh-token expiries — for tests, and after a re-login. */
+export function resetAuthRenewalCache(): void {
+  renewalExpiryCache.clear()
+  renewalExpiryInflight.clear()
+}
+
+/**
+ * Read the refresh-token expiry, cached per credential store.
+ *
+ * Keyed on `refreshKey`, which both real stores set (`keychain:` / `file:`).
+ * A store WITHOUT one is not cached at all: its identity is unknown, so
+ * caching could conflate genuinely different accounts — the same reasoning
+ * that makes the key profile-scoped in the first place.
+ *
+ * A failed read is never cached. A keychain blip should retry on the next
+ * poll, not suppress the renewal warning for the whole TTL.
+ */
+async function readRefreshTokenExpiry(s: CredentialStore): Promise<number | undefined> {
+  const key = s.refreshKey
+  if (key) {
+    const cached = renewalExpiryCache.get(key)
+    if (cached && Date.now() - cached.at < RENEWAL_EXPIRY_TTL_MS) return cached.value
+    const inflight = renewalExpiryInflight.get(key)
+    if (inflight) return inflight
+  }
+
+  const read = (async (): Promise<number | undefined> => {
+    let credentials: CredentialsFile | null = null
+    try {
+      credentials = await s.read()
+    } catch {
+      return undefined
+    }
+    const value = credentials?.claudeAiOauth?.refreshTokenExpiresAt
+    if (key) renewalExpiryCache.set(key, { value, at: Date.now() })
+    return value
+  })()
+
+  if (!key) return read
+  renewalExpiryInflight.set(key, read)
+  try {
+    return await read
+  } finally {
+    renewalExpiryInflight.delete(key)
+  }
+}
+
+export async function getAuthRenewalStatus(
+  store?: CredentialStore,
+  warnDays = DEFAULT_RENEWAL_WARN_DAYS,
+): Promise<AuthRenewalStatus> {
+  const s = store ?? createPlatformCredentialStore()
+  // Only the READ is cached. The day count and the flag are recomputed every
+  // call so elapsed time and a changed warnDays are always reflected.
+  const refreshTokenExpiresAt = await readRefreshTokenExpiry(s)
+  if (!refreshTokenExpiresAt) return { renewalRequiredSoon: false }
+
+  const msRemaining = refreshTokenExpiresAt - Date.now()
+  // Ceil, matching the CLI's own `Math.ceil(remaining / 86400000)` so this
+  // number reads identically to the "Your login expires in N days" warning
+  // Claude Code prints. Flooring here would report one day fewer than the
+  // terminal does and make the two impossible to reconcile.
+  const daysUntilRenewal = Math.ceil(msRemaining / 86_400_000)
+  return {
+    refreshTokenExpiresAt,
+    daysUntilRenewal,
+    renewalRequiredSoon: daysUntilRenewal <= warnDays,
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -412,13 +603,15 @@ async function scheduleNext(
     const ok = await refreshOAuthToken(store)
     if (!scheduledRefreshActive || gen !== scheduledRefreshGeneration) return
     claudeLog("token_refresh.scheduled", { ok, immediate: true })
-    console.error(`[token_refresh] scheduled refresh (immediate) ok=${ok}`)
     armTimer(ok ? 0 : failureRetryMs, store, bufferMs, failureRetryMs, gen)
     return
   }
 
   armTimer(dueIn, store, bufferMs, failureRetryMs, gen)
 }
+
+/** Largest delay setTimeout accepts before Node clamps it to 1ms (2^31 - 1). */
+const MAX_TIMEOUT_MS = 2_147_483_647
 
 function armTimer(
   delayMs: number,
@@ -427,14 +620,22 @@ function armTimer(
   failureRetryMs: number,
   gen: number,
 ): void {
+  // A token lifetime beyond ~24.8 days produces a delay above the 32-bit
+  // signed max. Node then clamps it to 1ms and emits TimeoutOverflowWarning;
+  // the 1ms timer fires, scheduleNext recomputes the same huge delay, and it
+  // loops forever (#515). Cap the delay — the callback re-runs scheduleNext,
+  // which recomputes the remaining time and arms the next (also-capped) timer.
+  const safeDelayMs = delayMs > MAX_TIMEOUT_MS ? MAX_TIMEOUT_MS : delayMs
   scheduledRefreshTimer = setTimeout(async () => {
     if (!scheduledRefreshActive || gen !== scheduledRefreshGeneration) return
     // The dueIn re-check inside scheduleNext distinguishes "fire-now" from
-    // "reschedule-only" ticks: when the disk-state recompute lands inside
-    // the buffer window, scheduleNext emits the immediate-refresh log line;
-    // otherwise it just arms the next timer silently.
+    // "reschedule-only" ticks: when the disk-state recompute lands inside the
+    // buffer window, scheduleNext fires a refresh and emits the debug-gated
+    // `token_refresh.scheduled` telemetry; otherwise it just arms the next
+    // timer. Neither path writes to stderr (the unconditional log was removed
+    // in #518 to stop polluting embedded TUI hosts).
     void scheduleNext(store, bufferMs, failureRetryMs, gen)
-  }, delayMs)
+  }, safeDelayMs)
   if (scheduledRefreshTimer && (scheduledRefreshTimer as { unref?: () => void }).unref) {
     (scheduledRefreshTimer as { unref: () => void }).unref()
   }
@@ -447,5 +648,5 @@ export function isBackgroundRefreshActive(): boolean {
 
 /** Reset in-flight state — for testing only. */
 export function resetInflightRefresh(): void {
-  inflightRefresh = null
+  inflightRefreshByKey.clear()
 }

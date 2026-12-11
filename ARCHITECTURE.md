@@ -37,26 +37,36 @@ Agent (OpenCode) ◄── SSE Response ◄────────────�
 src/
 ├── proxy/
 │   ├── server.ts              ← HTTP layer: routes, SSE streaming, concurrency, request orchestration
+│   ├── concurrency.ts         ← Abortable SDK query semaphore and concurrency config parsing
+│   ├── requestAbort.ts        ← HTTP request abort → SDK query abort bridge
+│   ├── sessionTree.ts         ← Live parent→child request registry; subtree cancellation (PURE bookkeeping)
+│   ├── shutdown.ts            ← Bounded HTTP drain and connection tracking
 │   ├── adapter.ts             ← AgentAdapter interface (extensibility point for multi-agent support)
 │   ├── adapters/
 │   │   ├── opencode.ts        ← OpenCode adapter (session headers, CWD extraction, tool config)
 │   │   └── forgecode.ts       ← ForgeCode adapter (fingerprint sessions, XML CWD, passthrough)
 │   ├── query.ts               ← SDK query options builder (shared between stream/non-stream paths)
 │   ├── errors.ts              ← Error classification (SDK errors → HTTP responses)
+│   ├── retryAfter.ts          ← Retry-After computation for 429/503/529 (PURE)
 │   ├── models.ts              ← Model mapping, Claude executable resolution
+│   ├── buildInfo.ts           ← Build provenance: source detection, semver compare (PURE)
+│   ├── updateCheck.ts         ← Cached npm registry lookup for the newest published version
 │   ├── tools.ts               ← Tool blocking lists, MCP server name, allowed tools
 │   ├── messages.ts            ← Content normalization, message parsing
+│   ├── replay.ts              ← Pure rendering of assistant calls and tool results for SDK replay
 │   ├── types.ts               ← ProxyConfig, ProxyInstance, ProxyServer types
 │   ├── session/
 │   │   ├── index.ts           ← Barrel export
 │   │   ├── lineage.ts         ← Pure functions: hashing, lineage verification
 │   │   ├── fingerprint.ts     ← Conversation fingerprinting, client CWD extraction
-│   │   └── cache.ts           ← LRU session caches, lookup/store operations
+│   │   ├── cache.ts           ← LRU session caches, lookup/store operations
+│   │   └── turnCoordinator.ts ← Process-wide strict serialization for reliable session IDs
 │   ├── sessionStore.ts        ← Shared file store (cross-proxy session resume)
 │   ├── profiles.ts            ← Multi-profile support: resolve, list, switch auth contexts (leaf)
 │   ├── profileCli.ts          ← CLI commands for profile management (leaf, I/O)
 │   ├── agentDefs.ts           ← Subagent definition extraction from tool descriptions
 │   ├── agentMatch.ts          ← Fuzzy agent name matching
+│   ├── design.ts              ← Claude Design MCP proxy (token store/refresh, auth precedence, login flow)
 │   └── passthroughTools.ts    ← Tool forwarding mode (agent handles execution)
 ├── fileChanges.ts             ← PostToolUse hook: tracks write/edit ops, formats summary
 ├── mcpTools.ts                ← MCP tool definitions (read, write, edit, bash, glob, grep)
@@ -69,6 +79,8 @@ src/
 │   ├── routes.ts              ← Telemetry API endpoints
 │   ├── logStore.ts            ← Diagnostic log ring buffer
 │   ├── dashboard.ts           ← HTML dashboard
+│   ├── pricing.ts             ← Static API list prices + cost estimation (pure)
+│   ├── pricingStore.ts        ← User pricing overrides (persisted JSON)
 │   ├── profileBar.ts          ← Shared profile switcher bar (injected into HTML pages)
 │   ├── profilePage.ts         ← Profile management page HTML
 │   └── types.ts               ← Telemetry types
@@ -87,6 +99,9 @@ server.ts (HTTP layer)
     ├── adapters/opencode.ts ──► messages.ts, session/fingerprint.ts, tools.ts
     ├── query.ts ──► adapter.ts, mcpTools.ts, passthroughTools.ts
     ├── errors.ts
+    ├── retryAfter.ts
+    ├── requestAbort.ts
+    ├── sessionTree.ts
     ├── models.ts
     ├── tools.ts
     ├── messages.ts
@@ -109,7 +124,7 @@ server.ts (HTTP layer)
 
 2. **`session/cache.ts` owns all mutable session state.** No other module should create or manage LRU caches for sessions.
 
-3. **`errors.ts`, `models.ts`, `tools.ts`, `messages.ts`, `profiles.ts`, `profileCli.ts` are leaf modules.** They must not import from `server.ts`, `session/`, or `adapter.ts`.
+3. **`errors.ts`, `retryAfter.ts`, `models.ts`, `tools.ts`, `messages.ts`, `profiles.ts`, `profileCli.ts`, `buildInfo.ts`, `updateCheck.ts` are leaf modules.** They must not import from `server.ts`, `session/`, or `adapter.ts`. `buildInfo.ts` and `retryAfter.ts` are additionally pure — every export is a function of its arguments (plus `process.env` for `buildInfo.ts`), so the registry I/O lives in `updateCheck.ts` instead.
 
 4. **`server.ts` is the only module that imports from Hono** or touches HTTP concerns.
 
@@ -119,13 +134,15 @@ server.ts (HTTP layer)
 
 7. **`query.ts` builds SDK options through the adapter interface**, never importing tool constants directly.
 
+8. **`sessionTree.ts` holds only live-request bookkeeping.** No HTTP, no I/O, no logging: the caller supplies each entry's abort handle and owns the eviction and telemetry discipline that follows an abort. It must not import from `server.ts`, `session/`, or `adapter.ts`.
+
 ## Agent Adapter Pattern
 
 Agent-specific behavior is isolated behind the `AgentAdapter` interface (`adapter.ts`). The proxy calls adapter methods instead of hardcoding agent logic.
 
 ### Current Adapters
 
-- **`adapters/opencode.ts`** — OpenCode agent (session headers, `<env>` block parsing, tool mappings)
+- **`adapters/opencode.ts`** — OpenCode agent (session headers, `<env>` block parsing, tool mappings, and recognized transient hook envelopes for lineage)
 - **`adapters/forgecode.ts`** — ForgeCode agent (fingerprint sessions, `<current_working_directory>` parsing, `patch`/`shell` tool mappings)
 
 ### Adding a New Agent
@@ -139,6 +156,7 @@ Agent-specific behavior is isolated behind the `AgentAdapter` interface (`adapte
 | Method | What It Does |
 |--------|-------------|
 | `getSessionId(c)` | Extract session ID from request headers |
+| `getAgentMode(c, body)` | Normalize an adapter-specific primary/subagent declaration |
 | `extractWorkingDirectory(body)` | Parse working directory from request body |
 | `normalizeContent(content)` | Normalize message content for hashing |
 | `getBlockedBuiltinTools()` | SDK tools replaced by agent's MCP equivalents |
@@ -150,7 +168,7 @@ Agent-specific behavior is isolated behind the `AgentAdapter` interface (`adapte
 
 | Logic | Location | Status |
 |-------|----------|--------|
-| `buildAgentDefinitions` | `agentDefs.ts` | Parses OpenCode Task tool format. To be adapter method. |
+| `buildAgentDefinitions` | `agentDefs.ts`, `transforms/opencode.ts` | Pure OpenCode Task parser invoked by the adapter transform. |
 | Passthrough mode | `passthroughTools.ts` | Agent-agnostic but OpenCode-motivated. Keep as-is. |
 | `ALLOWED_MCP_TOOLS` usage in `server.ts` | Line ~176 | Used for `buildAgentDefinitions`. Move when adapter handles agent defs. |
 
@@ -161,6 +179,16 @@ Sessions map an agent's conversation ID to a Claude SDK session ID. Two caches w
 - **Session cache**: keyed by agent header (`x-opencode-session`)
 - **Fingerprint cache**: keyed by hash of first user message + working directory (fallback when no header)
 
+**A client's session header is not always a conversation identity.** OpenCode
+runs its internal one-shot agents (`title`, `summary`, `compaction`) under the
+*user's* session id, so `x-opencode-session` alone named two unrelated
+conversations at once — the title prompt and the user's chat. They shared one
+lineage and one turn lease, which cost the user's first turn either a 400
+`session_turn_conflict` or a cold-cache full replay. `openCodeAdapter.getSessionId`
+therefore appends the agent name for non-primary agents (`ses_x#title`), leaving
+the primary agent's key byte-identical to the header. An adapter whose client
+multiplexes agents over one session id needs the same treatment.
+
 Both are LRU with coordinated eviction — evicting from one removes the corresponding entry in the other.
 
 ### Lineage Verification
@@ -169,10 +197,75 @@ Every request verifies that incoming messages are a valid continuation of the ca
 
 | Classification | Condition | Action |
 |---------------|-----------|--------|
-| **Continuation** | Prefix hash matches stored | Resume normally |
-| **Compaction** | Suffix preserved, beginning changed | Resume (agent summarized old messages) |
+| **Continuation** | Full stored prefix hash matches | Resume from the stored message boundary |
+| **Compaction** | Suffix preserved, beginning changed | Resume after the matched suffix |
 | **Undo** | Prefix preserved, suffix changed | Fork at rollback point |
-| **Diverged** | No meaningful overlap | Start fresh session |
+| **Diverged** | No overlap, unverifiable state, or a changed cached prefix followed by new messages | Start fresh and replay the complete client history |
+
+Lineage verification is side-effect free. A classification may select an SDK
+session and a replay boundary, but updated message counts and hashes are only
+stored after the upstream request succeeds. When Meridian cannot prove that an
+SDK session contains a section of client history, it starts fresh rather than
+silently skipping that section.
+
+## Throttling Contract
+
+Meridian's clients are increasingly harnesses that run many concurrent sessions
+through one account, so a refusal has to say enough for them to coordinate.
+
+**Every 429, 503, and 529 carries a wait.** `retryAfter.ts` computes the number:
+upstream's own `Retry-After` if it survived into the error, then a hint embedded
+in the upstream error text, then the account's observed window reset from
+`rateLimitStore`, then a per-status constant (60s for a rate limit, 5s for
+overload). It is clamped to at least 1 second and at most 24 hours, so no source
+can produce "retry immediately" or "retry never". Non-streaming responses carry
+it as a real `Retry-After` header; SSE turns carry it as `error.retry_after` in
+the error frame, because a stream's headers went out with `message_start` long
+before the failure existed. Under priority routing the wait names the *pool's*
+earliest opening, not the last account tried.
+
+**A `[1m]` bench is scoped to whatever actually failed.** Extra Usage exhaustion
+is an entitlement fact about the account, so it benches the whole profile. A
+plain rate limit benches only the session that hit it (`models.ts`,
+`recordExtendedContextRateLimited`). Benching the profile on a rate limit
+downgraded every concurrent sibling at once, and the model switch cold-caches
+each of them — their cached prefixes were built on the 1M model. Clients with no
+session identity still bench profile-wide; there is nothing narrower to use.
+
+## Cancellation Contract
+
+Cancellation is per-HTTP-request: `requestAbort.ts` forwards one socket's abort
+into that request's SDK abort controller, and the abort path evicts the session
+mapping so no interrupted tail stays resumable.
+
+That is not enough for a client whose subagents are separate requests. Prime
+Agent's RLM children arrive on their own session keys, so cancelling the parent
+left every child running — holding an SDK permit and a turn lease, billing the
+subscription until its own socket closed or the lease watchdog tripped.
+
+`sessionTree.ts` closes the gap. A client that knows its own tree stamps the
+immediate parent alongside the child's session id (`metadata.user_id` →
+`{ session_id, parent_session_id }`); `server.ts` registers that link for the
+lifetime of the request and, on a client abort, aborts every live request whose
+ancestry reaches the aborted key — through each child's own request abort
+controller, so the eviction, permit release, and lease release that follow are
+the existing abort path's rather than a second implementation.
+
+Three properties bound it:
+
+- **Abort, not completion.** A parent turn that finishes normally does not
+  cancel children; a subagent routinely outlives the turn that spawned it. The
+  shutdown path already aborts every request directly, and the lease watchdog is
+  a proxy-side fence rather than a user intent, so neither cascades.
+- **Live requests only.** An entry exists between "admitted" and "settled". A
+  session that was seen once but has nothing in flight is not a cancellation
+  target, so the registry is bounded by concurrency, not by history.
+- **Self-gating.** Propagation can only reach a request that declared a parent,
+  so every client that does not stamp linkage is unaffected with no flag to set.
+
+`POST /v1/sessions/:key/cancel` cancels a subtree explicitly, and
+`GET /telemetry/summary` reports the live gauges and cumulative counts under
+`sessionTree`.
 
 ## Testing Strategy
 
@@ -214,3 +307,23 @@ E2E tests (`E2E.md`) should be run before releases or after major refactors.
 
 ### New agent support
 → Implement `AgentAdapter` in `src/proxy/adapters/`. See `adapters/opencode.ts` for reference. Do not hardcode agent-specific logic in leaf modules.
+
+## Transcript publication lifetime
+
+`sessionLifecycle.ts` persists a publication lease atomically with each new request target before SDK launch. The lease survives physical SDK writer shutdown and commit until the synchronous durable mapping CAS succeeds, or the request abandons its target. Failed publication restores the lease. Collectors in other processes cannot depend on a proxy instance's private request pins, so they consult these durable leases as well as durable mappings.
+
+Publication leases use the existing unarmed active-lease representation with `purpose: "publication"`. Older collectors also retain them while the owner process is alive; exact process-incarnation death permits recovery. They do not count as exclusive SDK writers, and abandoning publication never removes an actual writer lease. Published transcripts are retained by their durable mappings and become collectible after eviction.
+
+## Lineage hash encoding
+
+`session/lineage.ts` hashes structured v2 records with separate history, message and block domains. Records preserve roles, block and message boundaries, tool call identity/arguments, and result identity/error status. JSON object keys are canonicalized; plain text and a single text block remain equivalent, and opaque thinking/cache hints remain excluded. Display-oriented `normalizeContent` is not a lineage proof.
+
+Existing v1 digests cannot establish a v2 prefix. Their next request on an upgraded proxy safely replays the full supplied history and publishes v2 hashes; subsequent requests on upgraded proxies resume normally. Alternating between old and new proxy versions can repeat this replay cost until all participating proxies are upgraded. This migration relies on complete fresh replay, including completed tool calls/results and media. Stored transcript files are never rewritten to migrate hashes.
+
+## Appended content and transient hooks
+
+A trailing user tool-result slot may gain new content while every stored block remains an exact prefix. Lineage verification allows that continuation and sends only the appended canonical blocks; duplicate result IDs, edits and meaningful removals still replay. This supports text, images and other appended content without treating an ordinary user-message edit as an append-only tool continuation.
+
+The OpenCode adapter separately recognizes complete `user-prompt-submit-hook` JSON envelopes for UserPromptSubmit additional context and common SDK hook-control fields, including `continue`. These per-turn blocks remain in the original SDK request but are excluded from durable lineage comparisons when a durable block remains. Unknown/malformed envelopes, surrounding prose, hook-only messages and assistant-authored lookalikes remain significant. Other adapters do not inherit this rule. A subset of arbitrary user blocks is never sufficient proof of a continuation.
+
+Structured resume deltas are delivered in one SDK user input, matching text-delta delivery. SDK streamed inputs are independently answered live turns; splitting a growing request's appended context from its final question can yield concatenated answers. The shared pure coalescer preserves result wrappers and media order, and also backs fresh replay framing.

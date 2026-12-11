@@ -12,6 +12,9 @@ import { droidAdapter } from "../proxy/adapters/droid"
 import { piAdapter } from "../proxy/adapters/pi"
 import { forgeCodeAdapter } from "../proxy/adapters/forgecode"
 import { passthroughAdapter } from "../proxy/adapters/passthrough"
+import { claudeCodeTransforms } from "../proxy/transforms/claudecode"
+import { claudeCodeAdapter } from "../proxy/adapters/claudecode"
+import { getAdapterTransforms } from "../proxy/transforms/registry"
 
 function makeCtx(adapter: string, body: any = {}) {
   return createRequestContext({
@@ -62,6 +65,20 @@ describe("OpenCode transform parity", () => {
     expect(ctx.sdkAgents).toEqual(openCodeAdapter.buildSdkAgents!(body, openCodeAdapter.getAllowedMcpTools()))
   })
 
+  it("matches base-tier SDK agents for an Opus Task request", () => {
+    const body = {
+      model: "claude-opus-5",
+      tools: [{
+        name: "Task",
+        description: "Available agent types:\n- reviewer: Reviews code",
+        input_schema: { type: "object", properties: {} },
+      }],
+    }
+    const ctx = runTransformHook(openCodeTransforms, "onRequest", makeCtx("opencode", body), "opencode")
+    expect(ctx.sdkAgents).toEqual(openCodeAdapter.buildSdkAgents!(body, openCodeAdapter.getAllowedMcpTools()))
+    for (const def of Object.values(ctx.sdkAgents)) expect(def.model).toBe("opus")
+  })
+
   it("matches buildSystemContextAddendum with no agents", () => {
     const body = { tools: [] }
     const ctx = runTransformHook(
@@ -85,6 +102,35 @@ describe("OpenCode transform parity", () => {
     const changes = ctx.extractFileChangesFromToolUse!("edit", { filePath: "/test.ts" })
     const expected = openCodeAdapter.extractFileChangesFromToolUse!("edit", { filePath: "/test.ts" })
     expect(changes).toEqual(expected)
+  })
+})
+
+// #546: the openai adapter (/v1/chat/completions) reuses openCodeTransforms via
+// registry.ts. Each transform re-filters by its own `adapters` array, so unless
+// "openai" is listed there the opencode-core transform is silently skipped —
+// leaving built-in tools UNBLOCKED and passthrough OFF for OpenAI clients (a
+// full Claude Code agent under bypassPermissions, the opposite of intent).
+describe("OpenAI-compatible adapters reuse the OpenCode pipeline (#546)", () => {
+  it("blocks built-in tools for adapterName 'openai' (same as opencode)", () => {
+    const ctx = runTransformHook(openCodeTransforms, "onRequest", makeCtx("openai"), "openai")
+    expect([...ctx.blockedTools]).toEqual([...openCodeAdapter.getBlockedBuiltinTools()])
+    expect(ctx.blockedTools.length).toBeGreaterThan(0)
+  })
+
+  it("applies the same incompatibleTools and allowedMcpTools as opencode", () => {
+    const ctx = runTransformHook(openCodeTransforms, "onRequest", makeCtx("openai"), "openai")
+    expect([...ctx.incompatibleTools]).toEqual([...openCodeAdapter.getAgentIncompatibleTools()])
+    expect([...ctx.allowedMcpTools]).toEqual([...openCodeAdapter.getAllowedMcpTools()])
+  })
+
+  it("registers the jcode adapter against the OpenCode pipeline", () => {
+    expect(getAdapterTransforms("jcode")).toBe(openCodeTransforms)
+  })
+
+  it("applies the same core transforms to Jcode", () => {
+    const ctx = runTransformHook(getAdapterTransforms("jcode"), "onRequest", makeCtx("jcode"), "jcode")
+    expect([...ctx.blockedTools]).toEqual([...openCodeAdapter.getBlockedBuiltinTools()])
+    expect([...ctx.allowedMcpTools]).toEqual([...openCodeAdapter.getAllowedMcpTools()])
   })
 })
 
@@ -158,6 +204,11 @@ describe("Pi transform parity", () => {
     expect(ctx.extractFileChangesFromToolUse!("write", { filePath: "/a.ts" }))
       .toEqual(piAdapter.extractFileChangesFromToolUse!("write", { filePath: "/a.ts" }))
   })
+
+  it("matches passthrough resolution", () => {
+    const ctx = runTransformHook(piTransforms, "onRequest", makeCtx("pi"), "pi")
+    expect(ctx.passthrough).toBe(piAdapter.usesPassthrough!())
+  })
 })
 
 describe("ForgeCode transform parity", () => {
@@ -203,5 +254,74 @@ describe("Passthrough (LiteLLM) transform parity", () => {
   it("matches empty blockedTools", () => {
     const ctx = runTransformHook(passthroughTransforms, "onRequest", makeCtx("passthrough"), "passthrough")
     expect([...ctx.blockedTools]).toEqual([...passthroughAdapter.getBlockedBuiltinTools()])
+  })
+})
+
+// The Claude Code CLI drives its own tool loop. If registry.ts has no entry for
+// adapter "claude-code" (or the transform's `adapters` array omits it), the SDK
+// runs the client's task internally on the proxy host with built-ins unblocked
+// — every Bash/Edit executes twice, once per side. Same class as #546.
+describe("Claude Code transform parity", () => {
+  let savedMP: string | undefined
+  let savedCP: string | undefined
+  beforeEach(() => {
+    savedMP = process.env.MERIDIAN_PASSTHROUGH
+    savedCP = process.env.CLAUDE_PROXY_PASSTHROUGH
+    delete process.env.MERIDIAN_PASSTHROUGH
+    delete process.env.CLAUDE_PROXY_PASSTHROUGH
+  })
+  afterEach(() => {
+    if (savedMP !== undefined) process.env.MERIDIAN_PASSTHROUGH = savedMP
+    else delete process.env.MERIDIAN_PASSTHROUGH
+    if (savedCP !== undefined) process.env.CLAUDE_PROXY_PASSTHROUGH = savedCP
+    else delete process.env.CLAUDE_PROXY_PASSTHROUGH
+  })
+
+  it("is registered under the adapter's own name", () => {
+    expect(getAdapterTransforms(claudeCodeAdapter.name)).toBe(claudeCodeTransforms)
+  })
+
+  it("matches blockedTools", () => {
+    const ctx = runTransformHook(claudeCodeTransforms, "onRequest", makeCtx("claude-code"), "claude-code")
+    expect([...ctx.blockedTools]).toEqual([...claudeCodeAdapter.getBlockedBuiltinTools()])
+    expect(ctx.blockedTools.length).toBeGreaterThan(0)
+  })
+
+  it("matches incompatibleTools and allowedMcpTools", () => {
+    const ctx = runTransformHook(claudeCodeTransforms, "onRequest", makeCtx("claude-code"), "claude-code")
+    expect([...ctx.incompatibleTools]).toEqual([...claudeCodeAdapter.getAgentIncompatibleTools()])
+    expect([...ctx.allowedMcpTools]).toEqual([...claudeCodeAdapter.getAllowedMcpTools()])
+  })
+
+  it("matches coreToolNames (PascalCase, not OpenCode's lowercase)", () => {
+    const ctx = runTransformHook(claudeCodeTransforms, "onRequest", makeCtx("claude-code"), "claude-code")
+    expect([...ctx.coreToolNames!]).toEqual([...claudeCodeAdapter.getCoreToolNames!()])
+  })
+
+  it("matches passthrough (default on)", () => {
+    const ctx = runTransformHook(claudeCodeTransforms, "onRequest", makeCtx("claude-code"), "claude-code")
+    expect(ctx.passthrough).toBe(claudeCodeAdapter.usesPassthrough!())
+    expect(ctx.passthrough).toBe(true)
+  })
+
+  it("matches passthrough (env off → false)", () => {
+    process.env.MERIDIAN_PASSTHROUGH = "0"
+    const ctx = runTransformHook(claudeCodeTransforms, "onRequest", makeCtx("claude-code"), "claude-code")
+    expect(ctx.passthrough).toBe(claudeCodeAdapter.usesPassthrough!())
+    expect(ctx.passthrough).toBe(false)
+  })
+
+  it("matches supportsThinking and shouldTrackFileChanges", () => {
+    const ctx = runTransformHook(claudeCodeTransforms, "onRequest", makeCtx("claude-code"), "claude-code")
+    expect(ctx.supportsThinking).toBe(claudeCodeAdapter.supportsThinking!())
+    expect(ctx.shouldTrackFileChanges).toBe(claudeCodeAdapter.shouldTrackFileChanges!())
+  })
+
+  it("matches file change extraction for Edit and Bash", () => {
+    const ctx = runTransformHook(claudeCodeTransforms, "onRequest", makeCtx("claude-code"), "claude-code")
+    expect(ctx.extractFileChangesFromToolUse!("Edit", { file_path: "/a.ts" }))
+      .toEqual(claudeCodeAdapter.extractFileChangesFromToolUse!("Edit", { file_path: "/a.ts" }))
+    expect(ctx.extractFileChangesFromToolUse!("Bash", { command: "echo hi > /tmp/a" }))
+      .toEqual(claudeCodeAdapter.extractFileChangesFromToolUse!("Bash", { command: "echo hi > /tmp/a" }))
   })
 })
