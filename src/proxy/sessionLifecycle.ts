@@ -578,8 +578,9 @@ export async function reconcile(
   return withSidecarLock(options, async (paths) => {
     const effectivePins = (options.pinProvider?.() ?? pins).map(canonicalizeTranscriptLocator)
     const sidecar = await readSidecar(paths.sidecar)
+    const pinsByKey = indexPinsByKey(effectivePins)
     const pinKeys = new Set(Object.values(sidecar.resources)
-      .filter((resource) => resourceIsPinned(resource, effectivePins))
+      .filter((resource) => resourceIsPinned(resource, pinsByKey))
       .map((resource) => resource.key))
     const result: ReconcileResult = {
       preparedRetired: 0,
@@ -755,7 +756,7 @@ async function claimDeletion(
 ): Promise<TranscriptResource | undefined> {
   return withSidecarLock(options, async (paths) => {
     const sidecar = await readSidecar(paths.sidecar)
-    const finalPins = (options.pinProvider?.() ?? pins).map(canonicalizeTranscriptLocator)
+    const finalPins = indexPinsByKey((options.pinProvider?.() ?? pins).map(canonicalizeTranscriptLocator))
     const now = nowMs(options)
     let leasesChanged = false
     for (const resource of Object.values(sidecar.resources)) {
@@ -847,9 +848,10 @@ async function countDeferred(
 ): Promise<number> {
   return withSidecarLock(options, async (paths) => {
     const sidecar = await readSidecar(paths.sidecar)
+    const pinsByKey = indexPinsByKey(pins)
     return Object.values(sidecar.resources).filter((resource) =>
       (resource.state === "retired" || resource.state === "deleting")
-      && !resourceIsPinned(resource, pins)).length
+      && !resourceIsPinned(resource, pinsByKey)).length
   })
 }
 
@@ -1563,15 +1565,25 @@ function assertResourceCapacity(
   }
 }
 
+function indexPinsByKey(pins: readonly TranscriptLocator[]): Map<string, TranscriptLocator[]> {
+  const index = new Map<string, TranscriptLocator[]>()
+  for (const pin of pins) {
+    const key = getTranscriptResourceKey(pin)
+    const bucket = index.get(key)
+    if (bucket) bucket.push(pin)
+    else index.set(key, [pin])
+  }
+  return index
+}
+
 function resourceIsPinned(
   resource: TranscriptResource,
-  pins: readonly TranscriptLocator[],
+  pinsByKey: ReadonlyMap<string, readonly TranscriptLocator[]>,
 ): boolean {
-  return pins.some((pin) =>
-    getTranscriptResourceKey(pin) === resource.key
+  return (pinsByKey.get(resource.key) ?? []).some((pin) =>
     // Legacy mappings conservatively pin the physical locator until their
     // first exact-CAS lifecycle attachment stores a generation.
-    && (pin.lifecycleGeneration === undefined || pin.lifecycleGeneration === resource.generation))
+    pin.lifecycleGeneration === undefined || pin.lifecycleGeneration === resource.generation)
 }
 
 function hasActiveTranscriptLease(resource: TranscriptResource): boolean {

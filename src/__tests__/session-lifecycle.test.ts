@@ -62,6 +62,7 @@ interface StoredResource {
 
 interface StoredSidecar {
   version: number
+  meta: { fenceSlots: Record<string, number> }
   resources: Record<string, StoredResource>
 }
 
@@ -463,6 +464,32 @@ describe("session transcript lifecycle", () => {
     expect(resources.filter((resource) => resource.state === "live").map((resource) => resource.locator.sessionId).sort())
       .toEqual(["current", "previous"])
     expect(resources.filter((resource) => resource.state === "deleted")).toHaveLength(2)
+  })
+
+  it("reconciles a large sidecar against many pins without blocking the event loop", async () => {
+    const seed = locator("seed")
+    await prepareFork(seed, options)
+    await commitFork(seed, options)
+    const sidecarPath = join(storeDir, "session-gc.json")
+    const sidecar = JSON.parse(readFileSync(sidecarPath, "utf8")) as StoredSidecar
+    const template = Object.values(sidecar.resources)[0] as StoredResource
+    const count = 1_500
+    const pins: TranscriptLocator[] = []
+    for (let index = 0; index < count; index++) {
+      const item = locator(`bulk-${index}`)
+      const key = getTranscriptResourceKey(item)
+      sidecar.resources[key] = { ...template, key, locator: item, generation: `r:${key}:1` }
+      sidecar.meta.fenceSlots[key.slice(0, 4)] = Math.max(sidecar.meta.fenceSlots[key.slice(0, 4)] ?? 0, 1)
+      pins.push(locator(`other-${index}`))
+    }
+    writeFileSync(sidecarPath, JSON.stringify(sidecar), { mode: 0o600 })
+
+    const startedAt = performance.now()
+    const result = await reconcile(pins, options)
+    const elapsedMs = performance.now() - startedAt
+
+    expect(result.resourcesPinned).toBe(0)
+    expect(elapsedMs).toBeLessThan(1_000)
   })
 
   it("treats not-found as idempotent success and tombstones the resource", async () => {
