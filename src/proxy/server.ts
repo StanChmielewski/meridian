@@ -149,7 +149,7 @@ import { translateOpenAiToAnthropic, translateAnthropicToOpenAi, buildModelList,
 import { normalizeJcodeSessionId } from "./adapters/jcode"
 import { extractLettaConversationId, LETTA_CONVERSATION_HEADER } from "./adapters/letta"
 import { extractZedSessionId, isZedUserAgent, ZED_SESSION_HEADER } from "./adapters/zed"
-import { isClaudeCodeClient } from "./adapters/claudecode"
+import { extractClaudeCodeSessionId, isClaudeCodeClient } from "./adapters/claudecode"
 import { openAiAdapter, deriveToolLoopSessionId, SYNTHESIZED_SESSION_HEADER } from "./adapters/openai"
 import { translateResponsesToAnthropic, translateAnthropicToResponses, createResponsesSseTranslator, reasoningRequested, buildResponsesToolAliases, resolveCodexThreadIdentity, type ResponsesRequest, type AnthropicSseEvent as ResponsesAnthropicSseEvent } from "./openaiResponses"
 import { flattenAssistantContent, normalizeStructuredUserContent, replayToolResultHeader, frameStructuredReplay, coalesceStructuredUserMessages, coalesceTrailingSystemReminders, layoutReplayBlocks, type ReplayPart } from "./replay"
@@ -3692,8 +3692,16 @@ function createProxyServerWithAuthOwner(config: Partial<ProxyConfig>, authOwner:
         // Use the client-local CWD for fingerprint bucketing so that two
         // independent client projects don't collide on the same first-user-
         // message hash even when they share an SDK cwd on the proxy host.
+        //
+        // LiteLLM drops x-claude-code-session-id but forwards Claude Code's
+        // metadata.user_id. Parallel jobs opening with the same message would
+        // otherwise share one fingerprint and overwrite each other's mapping.
+        // It is not the session key: auxiliary requests of a CLI session reuse it.
+        const cliSessionId = adapterBase === "passthrough" && !agentSessionId ? extractClaudeCodeSessionId(body) : undefined
+        const sessionScopedCwd = cliSessionId
+          ? `${clientWorkingDirectory ?? ""}::cc-session=${cliSessionId}` : clientWorkingDirectory
         const profileScopedCwd = profile.id !== "default"
-          ? `${clientWorkingDirectory}::profile=${profile.id}` : clientWorkingDirectory
+          ? `${sessionScopedCwd}::profile=${profile.id}` : sessionScopedCwd
         // Clients that run concurrent sub-request flows in the same conversation
         // (e.g. pylon's memory-extract fork or subagent children) share the same
         // (firstUserMessage, cwd) fingerprint as the parent — so meridian's
@@ -3756,7 +3764,7 @@ function createProxyServerWithAuthOwner(config: Partial<ProxyConfig>, authOwner:
         // direct connection. `isClaudeCodeClient` restores the parity: same
         // fingerprint keying a direct Claude Code request already gets, with
         // adapter selection untouched.
-        const ownsToolLoopWithResume = adapterBase === "claude-code" || isClaudeCodeClient(c)
+        const ownsToolLoopWithResume = adapterBase === "claude-code" || isClaudeCodeClient(c) || Boolean(cliSessionId)
         const isClientDrivenLoop = !ownsToolLoopWithResume && !agentSessionId && lastIsToolResult
         const packedChat = c.req.header("x-meridian-internal-hop") === internalHopToken
           && c.req.header(packedChatHeader) === "1"
