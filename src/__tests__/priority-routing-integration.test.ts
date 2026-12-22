@@ -73,6 +73,8 @@ let capturedEnvs: string[] = []
 let capturedSdkCalls: CapturedSdkCall[] = []
 let capturePhase = 0
 let failingDirs = new Set<string>()
+// Holds the fallback account's answer until the test opens it.
+let personalGate: Promise<void> | undefined
 // Accounts that refuse only one model: dir fragment -> SDK model substring.
 let failingModelDirs = new Map<string, string>()
 // Accounts that fail only AFTER streaming some content — the error frame then
@@ -132,6 +134,7 @@ installSdkMock(() => ({
       ? { ...message, session_id: returnedSessionId }
       : message
     return (async function* () {
+      if (personalGate && dir.includes("prof-personal")) await personalGate
       const gate = promotionConcurrencyGate
       const tracksPromotion = gate !== null && gate.phase === phase
       if (tracksPromotion) {
@@ -935,6 +938,24 @@ describe("priority routing", () => {
     } finally {
       spy.mockRestore()
     }
+  }, 30_000)
+
+  it.each([false, true])("on-exhaustion ignores a late fallback answer once the lead was cleared (stream: %p)", async stream => {
+    process.env.MERIDIAN_PRIORITY_FAILBACK = "on-exhaustion"
+    failingDirs.add("prof-work")
+    const app = createTestApp()
+    let release!: () => void
+    personalGate = new Promise<void>(resolve => { release = resolve })
+    const late = postMessages(app, { model: "claude-sonnet-4-5", content: `late fallback ${stream}`, stream }).then(res => res.text())
+    while (!capturedEnvs.some(dir => dir.includes("prof-personal"))) await Bun.sleep(5)
+    failingDirs.delete("prof-work")
+    await app.fetch(new Request("http://localhost/profiles/exhaustion/clear", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ profile: "work" }),
+    }))
+    release()
+    personalGate = undefined
+    expect(await late).toContain("prof-personal")
+    expect(await (await post(app, {}, `after late fallback ${stream}`)).text()).toContain("prof-work")
   }, 30_000)
 
   it("logs pool_exhausted when every profile is spent", async () => {
@@ -3018,6 +3039,15 @@ describe("per-model weekly bench", () => {
     rateLimitStore.clear()
     resetOAuthUsageCache()
   })
+
+  it.each([false, true])("on-exhaustion keeps the lead when only one model is spent (stream: %p)", async stream => {
+    process.env.MERIDIAN_PRIORITY_FAILBACK = "on-exhaustion"
+    rateLimitStore.record("work", { status: "rejected", rateLimitType: "seven_day_opus", utilization: 1, resetsAt: Date.now() + 3 * DAY_MS })
+    failingModelDirs.set("prof-work", "opus")
+    const app = createTestApp()
+    expect((await attempts(app, "claude-opus-4-1", `opus spent ${stream}`, stream)).at(-1)).toBe("personal")
+    expect(await attempts(app, "claude-sonnet-4-5", `sonnet stays ${stream}`, stream)).toEqual(["work"])
+  }, 30_000)
 
   it("benches a profile only for the refused model, until that model's bucket resets", async () => {
     const opusReset = Date.now() + 3 * DAY_MS

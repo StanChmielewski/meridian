@@ -2096,11 +2096,11 @@ function createProxyServerWithAuthOwner(config: Partial<ProxyConfig>, authOwner:
     })
   }
 
-  /** `on-exhaustion`: only a failover inside the request, or an exhausted
-   *  lead, moves the lead. A session assigned to another account does not. */
-  function movePriorityLead(lead: string | undefined, servedBy: string, failedOver: boolean): void {
-    if (lead === undefined || servedBy === lead) return
-    if (!failedOver && !priorityExhaustion.isExhausted(lead)) return
+  /** `on-exhaustion`: only a lead benched for every model moves. A session
+   *  assigned to another account, a refusal of one model, or a late answer
+   *  after the lead recovered does not move it. */
+  function movePriorityLead(lead: string | undefined, servedBy: string): void {
+    if (lead === undefined || servedBy === lead || !priorityExhaustion.isExhausted(lead)) return
     plog(`[PROXY] PRIORITY lead ${lead} -> ${servedBy}`)
     priorityLead = servedBy
   }
@@ -2279,7 +2279,7 @@ function createProxyServerWithAuthOwner(config: Partial<ProxyConfig>, authOwner:
                 requestId: options.publicationTurn?.turnId ?? previousAssignment?.requestId,
               })
             }
-            movePriorityLead(options.lead, candidate, previous !== null)
+            movePriorityLead(options.lead, candidate)
             if (previous) {
               claudeLog("profile.failover", { from: previous, to: candidate, reason: previousReason, sessionKey: options.sessionKey })
               plog(`[PROXY] PRIORITY failover ${previous} -> ${candidate} (${previousReason})`)
@@ -2466,7 +2466,7 @@ function createProxyServerWithAuthOwner(config: Partial<ProxyConfig>, authOwner:
             requestId: options.publicationTurn?.turnId ?? previousAssignment?.requestId,
           })
         }
-        movePriorityLead(options.lead, candidate, previous !== null)
+        movePriorityLead(options.lead, candidate)
         if (previous) {
           claudeLog("profile.failover", { from: previous, to: candidate, reason: previousReason, sessionKey: options.sessionKey })
           plog(`[PROXY] PRIORITY failover ${previous} -> ${candidate} (${previousReason})`)
