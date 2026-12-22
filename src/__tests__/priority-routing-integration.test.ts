@@ -885,6 +885,97 @@ describe("priority routing", () => {
     expect(body.error.type).toBe("rate_limit_error")
   }, 30_000)
 
+  it("on-exhaustion stays on the fallback until it is exhausted, then returns to the cleared first profile", async () => {
+    process.env.MERIDIAN_PRIORITY_FAILBACK = "on-exhaustion"
+    const lines: string[] = []
+    const spy = spyOn(console, "error").mockImplementation((...args: unknown[]) => { lines.push(args.map(String).join(" ")) })
+    try {
+      failingDirs.add("prof-work")
+      const app = createTestApp()
+      expect(await (await post(app, {}, "drain first conversation")).text()).toContain("prof-personal")
+      failingDirs.delete("prof-work")
+      const cleared = await app.fetch(new Request("http://localhost/profiles/exhaustion/clear", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ profile: "work" }),
+      }))
+      expect(cleared.status).toBe(200)
+      capturedEnvs = []
+      expect(await (await post(app, {}, "drain second conversation")).text()).toContain("prof-personal")
+      expect(capturedEnvs.every(dir => dir.includes("prof-personal"))).toBe(true)
+      failingDirs.add("prof-personal")
+      expect(await (await post(app, {}, "drain third conversation")).text()).toContain("prof-work")
+      const log = lines.join("\n")
+      expect(log).toContain("PRIORITY exhausted work")
+      expect(log).toContain("PRIORITY lead work -> personal")
+      expect(log).toContain("PRIORITY exhaustion_cleared work")
+      expect(log).toContain("PRIORITY exhausted personal")
+      expect(log).toContain("PRIORITY lead personal -> work")
+    } finally {
+      spy.mockRestore()
+    }
+  }, 30_000)
+
+  it("on-exhaustion does not move the lead for a session assigned elsewhere", async () => {
+    process.env.MERIDIAN_PRIORITY_FAILBACK = "on-exhaustion"
+    const lines: string[] = []
+    const spy = spyOn(console, "error").mockImplementation((...args: unknown[]) => { lines.push(args.map(String).join(" ")) })
+    try {
+      const app = createTestApp()
+      expect(await (await post(app, { "x-opencode-session": "lead-sticky" }, "sticky opening")).text()).toContain("prof-work")
+      failingDirs.add("prof-work")
+      expect(await (await post(app, { "x-opencode-session": "lead-other" }, "other opening")).text()).toContain("prof-personal")
+      failingDirs.delete("prof-work")
+      await app.fetch(new Request("http://localhost/profiles/exhaustion/clear", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ profile: "work" }),
+      }))
+      lines.length = 0
+      expect(await (await post(app, { "x-opencode-session": "lead-sticky" }, "sticky opening")).text()).toContain("prof-work")
+      expect(lines.join("\n")).not.toContain("PRIORITY lead")
+      capturedEnvs = []
+      expect(await (await post(app, {}, "after sticky conversation")).text()).toContain("prof-personal")
+    } finally {
+      spy.mockRestore()
+    }
+  }, 30_000)
+
+  it("logs pool_exhausted when every profile is spent", async () => {
+    const lines: string[] = []
+    const spy = spyOn(console, "error").mockImplementation((...args: unknown[]) => { lines.push(args.map(String).join(" ")) })
+    try {
+      failingDirs.add("prof-work")
+      failingDirs.add("prof-personal")
+      const res = await post(createTestApp(), {}, "pool exhausted conversation")
+      expect(res.status).toBe(429)
+      expect(lines.join("\n")).toMatch(/PRIORITY pool_exhausted next_reset=\S+/)
+    } finally {
+      spy.mockRestore()
+    }
+  }, 30_000)
+
+  it("rejects clearing an unknown profile's exhaustion", async () => {
+    const res = await createTestApp().fetch(new Request("http://localhost/profiles/exhaustion/clear", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ profile: "nope" }),
+    }))
+    expect(res.status).toBe(400)
+  })
+
+  it.each([false, true])("caps the exhausted pool's Retry-After so a gateway keeps retrying (stream: %p)", async stream => {
+    const resetsAt = Date.now() + 4 * 60 * 60_000
+    for (const id of ["work", "personal"]) {
+      rateLimitStore.record(id, { status: "rejected", rateLimitType: "five_hour", utilization: 1, resetsAt })
+    }
+    failingDirs.add("prof-work")
+    failingDirs.add("prof-personal")
+    const res = await createTestApp().fetch(new Request("http://localhost/v1/messages", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: "claude-sonnet-4-5", max_tokens: 64, stream, messages: [{ role: "user", content: "pool spent for hours" }] }),
+    }))
+    const retryAfter = stream
+      ? Number(/"retry_after":(\d+)/.exec(await res.text())?.[1])
+      : Number(res.headers.get("retry-after"))
+    expect(retryAfter).toBeGreaterThan(0)
+    expect(retryAfter).toBeLessThanOrEqual(180)
+  }, 30_000)
+
   it("a pinned x-meridian-profile header bypasses the pool entirely", async () => {
     failingDirs.add("prof-work")
     const app = createTestApp()

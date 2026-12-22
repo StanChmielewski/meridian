@@ -38,7 +38,7 @@ export const ACTIVE_PRIORITY = "active+priority" as const
  */
 export const ROUTING_MODES: readonly RoutingMode[] = ["active", "sticky", "priority", ACTIVE_PRIORITY]
 
-export type PriorityFailbackPolicy = "new-conversation" | "next-user-turn"
+export type PriorityFailbackPolicy = "new-conversation" | "next-user-turn" | "on-exhaustion"
 
 export type PriorityAssignment = {
   readonly profileId: string
@@ -77,7 +77,9 @@ export function isPoolRouting(mode: RoutingMode): boolean {
 }
 
 export function getPriorityFailbackPolicy(raw: string | undefined): PriorityFailbackPolicy {
-  return raw?.toLowerCase() === "next-user-turn" ? "next-user-turn" : "new-conversation"
+  const lower = raw?.toLowerCase()
+  if (lower === "next-user-turn" || lower === "on-exhaustion") return lower
+  return "new-conversation"
 }
 
 export function shouldPromotePriorityAssignment(input: PriorityPromotionInput): boolean {

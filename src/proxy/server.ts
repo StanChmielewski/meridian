@@ -792,6 +792,8 @@ function checkTokenHealth(
   }
 }
 
+const PRIORITY_POOL_RETRY_AFTER_MAX_SECONDS = 180
+
 type PriorityDispatchOptions = {
   readonly context: Context
   readonly body: any
@@ -800,6 +802,8 @@ type PriorityDispatchOptions = {
   readonly sessionKey: string | null
   readonly wantsStream: boolean
   readonly currentProfileId: string | undefined
+  /** Pool lead under the `on-exhaustion` failback policy. */
+  readonly lead?: string
   readonly routing?: RoutingMode
   /** The requested model's tier: a per-model weekly bench skips a profile only for this family. */
   readonly modelFamily: ClaudeModelFamily
@@ -1740,6 +1744,7 @@ function createProxyServerWithAuthOwner(config: Partial<ProxyConfig>, authOwner:
   // deadlock the pool whenever MERIDIAN_MAX_CONCURRENT is 1. State is per
   // proxy instance.
   const priorityExhaustion = new ProfileExhaustion()
+  let priorityLead: string | undefined
   const PRIORITY_ASSIGNMENTS_MAX = 5000
   const priorityAssignments = new AssignmentStore(PRIORITY_ASSIGNMENTS_MAX)
   // The per-window reset cap lives in routing.ts (cooldownCapMs): a single
@@ -2091,6 +2096,26 @@ function createProxyServerWithAuthOwner(config: Partial<ProxyConfig>, authOwner:
     })
   }
 
+  /** `on-exhaustion`: only a failover inside the request, or an exhausted
+   *  lead, moves the lead. A session assigned to another account does not. */
+  function movePriorityLead(lead: string | undefined, servedBy: string, failedOver: boolean): void {
+    if (lead === undefined || servedBy === lead) return
+    if (!failedOver && !priorityExhaustion.isExhausted(lead)) return
+    plog(`[PROXY] PRIORITY lead ${lead} -> ${servedBy}`)
+    priorityLead = servedBy
+  }
+
+  function logPoolExhausted(resetAtMs: number | null): void {
+    plog(`[PROXY] PRIORITY pool_exhausted next_reset=${resetAtMs === null ? "unknown" : new Date(resetAtMs).toISOString()}`)
+  }
+
+  /** A gateway such as LiteLLM benches its deployment for the whole hint, so a
+   *  multi-hour reset would outlive an account cleared or reset early. */
+  function poolRetryAfterSeconds(status: number, resetAtMs: number | null): number | null {
+    const seconds = retryAfterSeconds({ status, resetAtMs })
+    return seconds === null ? null : Math.min(seconds, PRIORITY_POOL_RETRY_AFTER_MAX_SECONDS)
+  }
+
   /** `sharedQuota` collects the profiles this refusal also spoke for, so the
    *  request's remaining candidates can skip them. */
   async function markPriorityFailure(candidate: string, reason: string, sharedQuota: Set<string>, requestFamily: ClaudeModelFamily): Promise<number> {
@@ -2123,6 +2148,7 @@ function createProxyServerWithAuthOwner(config: Partial<ProxyConfig>, authOwner:
       : now + PRIORITY_DEFAULT_COOLDOWN_MS
     priorityExhaustion.mark(candidate, until, reason)
     claudeLog("priority.exhausted", { profile: candidate, until, reason })
+    plog(`[PROXY] PRIORITY exhausted ${candidate} until=${new Date(until).toISOString()} reason=${reason}`)
     if (!quotaRefusal) return until
     const twins = await sharedQuotaTwins(candidate)
     for (const twin of twins) {
@@ -2253,6 +2279,7 @@ function createProxyServerWithAuthOwner(config: Partial<ProxyConfig>, authOwner:
                 requestId: options.publicationTurn?.turnId ?? previousAssignment?.requestId,
               })
             }
+            movePriorityLead(options.lead, candidate, previous !== null)
             if (previous) {
               claudeLog("profile.failover", { from: previous, to: candidate, reason: previousReason, sessionKey: options.sessionKey })
               plog(`[PROXY] PRIORITY failover ${previous} -> ${candidate} (${previousReason})`)
@@ -2273,6 +2300,7 @@ function createProxyServerWithAuthOwner(config: Partial<ProxyConfig>, authOwner:
             }
             return
           }
+          if (!isCancelled()) logPoolExhausted(earliestPoolReset)
           if (previous && !isCancelled()) {
             failoverEvents.append({
               kind: "pool_exhausted",
@@ -2298,7 +2326,7 @@ function createProxyServerWithAuthOwner(config: Partial<ProxyConfig>, authOwner:
             if (isQuotaRefusal(previousReason) && typeof lastError === "object") {
               const envelope = (lastError as { error?: unknown }).error
               if (envelope !== null && typeof envelope === "object") {
-                Object.assign(envelope, retryAfterBodyFields(retryAfterSeconds({ status: 429, resetAtMs: earliestPoolReset })))
+                Object.assign(envelope, retryAfterBodyFields(poolRetryAfterSeconds(429, earliestPoolReset)))
               }
             }
             await enqueue(errorFrame(lastError))
@@ -2438,6 +2466,7 @@ function createProxyServerWithAuthOwner(config: Partial<ProxyConfig>, authOwner:
             requestId: options.publicationTurn?.turnId ?? previousAssignment?.requestId,
           })
         }
+        movePriorityLead(options.lead, candidate, previous !== null)
         if (previous) {
           claudeLog("profile.failover", { from: previous, to: candidate, reason: previousReason, sessionKey: options.sessionKey })
           plog(`[PROXY] PRIORITY failover ${previous} -> ${candidate} (${previousReason})`)
@@ -2479,6 +2508,7 @@ function createProxyServerWithAuthOwner(config: Partial<ProxyConfig>, authOwner:
         return sniffed.response
       }
     }
+    logPoolExhausted(earliestPoolReset)
     if (previous) {
       failoverEvents.append({
         kind: "pool_exhausted",
@@ -2501,10 +2531,7 @@ function createProxyServerWithAuthOwner(config: Partial<ProxyConfig>, authOwner:
     // can proceed as soon as ANY candidate frees up. `earliestPoolReset` is a
     // real observed boundary when a quota refusal supplied one and the
     // conservative default otherwise, so it is always safe to say (#901).
-    const poolRetryAfter = retryAfterSeconds({
-      status: lastStatus,
-      resetAtMs: earliestPoolReset,
-    })
+    const poolRetryAfter = poolRetryAfterSeconds(lastStatus, earliestPoolReset)
     return new Response(JSON.stringify(lastError), {
       status: lastStatus,
       headers: { "content-type": "application/json", ...retryAfterHeaders(poolRetryAfter) },
@@ -2970,7 +2997,16 @@ function createProxyServerWithAuthOwner(config: Partial<ProxyConfig>, authOwner:
         if (isPoolRouting(routingMode) && !options.forcedProfileId && !c.req.header("x-meridian-profile")) {
           const effectivePool = getEffectiveProfiles(finalConfig.profiles)
           if (effectivePool.length > 1) {
-            const { order: configuredOrder, unknown: notClaude } = resolvePriorityOrder(effectivePool.map(p => p.id), priorityProfileOrderSetting())
+            const { order: settingOrder, unknown: notClaude } = resolvePriorityOrder(effectivePool.map(p => p.id), priorityProfileOrderSetting())
+            const failbackPolicy = getPriorityFailbackPolicy(
+              process.env.MERIDIAN_PRIORITY_FAILBACK ?? getSetting("priorityFailback"),
+            )
+            // The pool stays on the account that took over until it is spent too.
+            const leadIndex = failbackPolicy === "on-exhaustion" && priorityLead !== undefined
+              ? settingOrder.indexOf(priorityLead) : -1
+            const configuredOrder = leadIndex > 0
+              ? [...settingOrder.slice(leadIndex), ...settingOrder.slice(0, leadIndex)]
+              : settingOrder
             // The saved order lists ChatGPT seats as well; those are not typos.
             const unknown = notClaude.filter(id => !chatGptProfiles?.resolve(id))
             if (unknown.length > 0) claudeLog("priority.unknown_order_ids", { unknown })
@@ -3009,9 +3045,6 @@ function createProxyServerWithAuthOwner(config: Partial<ProxyConfig>, authOwner:
               const trustedTurn = requestMeta.routingTurnIdentity
               let promotionTurn = trustedTurn
               let publicationTurn: PriorityDispatchOptions["publicationTurn"]
-              const failbackPolicy = getPriorityFailbackPolicy(
-                process.env.MERIDIAN_PRIORITY_FAILBACK ?? getSetting("priorityFailback"),
-              )
               let durableRoute: PriorityDispatchOptions["durableRoute"]
               let assignment: PriorityAssignment | undefined
               let routeMappingIsCurrent = false
@@ -3212,6 +3245,7 @@ function createProxyServerWithAuthOwner(config: Partial<ProxyConfig>, authOwner:
                 sessionKey,
                 wantsStream: body.stream === true,
                 currentProfileId: assignedProfile,
+                ...(failbackPolicy === "on-exhaustion" ? { lead: preferred } : {}),
                 turnWatchdogSignal: options.turnWatchdogSignal,
                 requestAbortLink: options.requestAbortLink,
                 publicationTurn,
@@ -11243,6 +11277,17 @@ function createProxyServerWithAuthOwner(config: Partial<ProxyConfig>, authOwner:
   app.get("/profiles", async (c) => {
     const { profilePageHtml } = await import("../telemetry/profilePage")
     return c.html(withSavedLayout(profilePageHtml))
+  })
+
+  app.post("/profiles/exhaustion/clear", async (c) => {
+    const body = await c.req.json().catch(() => null) as { profile?: string } | null
+    const profile = body?.profile
+    if (!profile || !getEffectiveProfiles(finalConfig.profiles).some(p => p.id === profile)) {
+      return c.json({ error: "Unknown or missing 'profile'" }, 400)
+    }
+    priorityExhaustion.forget(profile)
+    plog(`[PROXY] PRIORITY exhaustion_cleared ${profile}`)
+    return c.json({ cleared: profile })
   })
 
   app.post("/profiles/active", async (c) => {
