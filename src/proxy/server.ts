@@ -2281,7 +2281,7 @@ function createProxyServerWithAuthOwner(config: Partial<ProxyConfig>, authOwner:
                 requestId: options.publicationTurn?.turnId ?? previousAssignment?.requestId,
               })
             }
-            if (!verdict.failed) movePriorityLead(options.lead, candidate)
+            if (verdict.answered) movePriorityLead(options.lead, candidate)
             if (previous) {
               claudeLog("profile.failover", { from: previous, to: candidate, reason: previousReason, sessionKey: options.sessionKey })
               plog(`[PROXY] PRIORITY failover ${previous} -> ${candidate} (${previousReason})`)

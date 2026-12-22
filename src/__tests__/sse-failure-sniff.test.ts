@@ -275,6 +275,23 @@ describe("stream transport (actual relay, not a duplicate scan loop)", () => {
     }
   })
 
+  it("reports an answer only for relayed content", async () => {
+    const json = (body: string, status = 200) => new Response(body, { status, headers: { "content-type": "application/json" } })
+    const cases: Array<[string, Response, boolean]> = [
+      ["content", response([encoder.encode(HEARTBEAT + MESSAGE_START)]), true],
+      ["error frame", response([encoder.encode(OVERLOADED.replace("overloaded_error", "api_error"))]), false],
+      ["empty stream", response([]), false],
+      ["keepalives only", response([encoder.encode(HEARTBEAT)]), false],
+      ["no body", new Response(null, { headers: { "content-type": "text/event-stream" } }), false],
+      ["oversized JSON", json("x".repeat(65 * 1024)), false],
+      ["JSON error", json('{"type":"error","error":{"type":"api_error","message":"broke"}}', 500), false],
+    ]
+    for (const [name, inner, answered] of cases) {
+      const verdict = await relayStreamAttempt(inner, sink([]))
+      expect([name, verdict.kind, verdict.kind === "relayed" && verdict.answered === true]).toEqual([name, "relayed", answered])
+    }
+  })
+
   it("bounds an incomplete prelude, then stands down without losing bytes", async () => {
     const input = encoder.encode(`: ${"x".repeat(128 * 1024)}`)
     const output: Uint8Array[] = []
