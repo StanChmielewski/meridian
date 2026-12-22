@@ -164,7 +164,8 @@ export type StreamAttemptVerdict =
       held: Uint8Array[]
       discard: () => Promise<void>
     }
-  | { kind: "relayed" }
+  /** `failed`: the attempt's first real frame was an error the client now has. */
+  | { kind: "relayed"; failed?: boolean }
 
 export type SseRelaySink = {
   enqueue: (chunk: Uint8Array) => Promise<boolean>
@@ -337,7 +338,7 @@ export async function relayStreamAttempt(
       }
       opts.onMeaningfulForwarded()
       await opts.enqueue(frame)
-      return { kind: "relayed" }
+      return { kind: "relayed", failed: true }
     }
 
     const scanner = new SsePreludeScanner()
@@ -374,7 +375,7 @@ export async function relayStreamAttempt(
         opts.onMeaningfulForwarded()
         await forwardHeld()
         await copyRest(opts.enqueue)
-        return { kind: "relayed" }
+        return { kind: "relayed", failed: frame.kind === "error" }
       }
       scanner.trim()
       if (scanner.pendingChars === 0 && !hasIncompleteUtf8Tail(held)) await forwardHeld()

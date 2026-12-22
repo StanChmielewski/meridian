@@ -2098,9 +2098,11 @@ function createProxyServerWithAuthOwner(config: Partial<ProxyConfig>, authOwner:
 
   /** `on-exhaustion`: only a lead benched for every model moves. A session
    *  assigned to another account, a refusal of one model, or a late answer
-   *  after the lead recovered does not move it. */
-  function movePriorityLead(lead: string | undefined, servedBy: string): void {
-    if (lead === undefined || servedBy === lead || !priorityExhaustion.isExhausted(lead)) return
+   *  after the lead changed or recovered does not move it. */
+  function movePriorityLead(requestLead: string | undefined, servedBy: string): void {
+    if (requestLead === undefined) return
+    const lead = priorityLead ?? requestLead
+    if (servedBy === lead || !priorityExhaustion.isExhausted(lead)) return
     plog(`[PROXY] PRIORITY lead ${lead} -> ${servedBy}`)
     priorityLead = servedBy
   }
@@ -2279,7 +2281,7 @@ function createProxyServerWithAuthOwner(config: Partial<ProxyConfig>, authOwner:
                 requestId: options.publicationTurn?.turnId ?? previousAssignment?.requestId,
               })
             }
-            movePriorityLead(options.lead, candidate)
+            if (!verdict.failed) movePriorityLead(options.lead, candidate)
             if (previous) {
               claudeLog("profile.failover", { from: previous, to: candidate, reason: previousReason, sessionKey: options.sessionKey })
               plog(`[PROXY] PRIORITY failover ${previous} -> ${candidate} (${previousReason})`)
@@ -2466,7 +2468,7 @@ function createProxyServerWithAuthOwner(config: Partial<ProxyConfig>, authOwner:
             requestId: options.publicationTurn?.turnId ?? previousAssignment?.requestId,
           })
         }
-        movePriorityLead(options.lead, candidate)
+        if (inner.ok) movePriorityLead(options.lead, candidate)
         if (previous) {
           claudeLog("profile.failover", { from: previous, to: candidate, reason: previousReason, sessionKey: options.sessionKey })
           plog(`[PROXY] PRIORITY failover ${previous} -> ${candidate} (${previousReason})`)
@@ -3001,6 +3003,7 @@ function createProxyServerWithAuthOwner(config: Partial<ProxyConfig>, authOwner:
             const failbackPolicy = getPriorityFailbackPolicy(
               process.env.MERIDIAN_PRIORITY_FAILBACK ?? getSetting("priorityFailback"),
             )
+            if (priorityLead !== undefined && !settingOrder.includes(priorityLead)) priorityLead = undefined
             // The pool stays on the account that took over until it is spent too.
             const leadIndex = failbackPolicy === "on-exhaustion" && priorityLead !== undefined
               ? settingOrder.indexOf(priorityLead) : -1

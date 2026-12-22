@@ -73,8 +73,8 @@ let capturedEnvs: string[] = []
 let capturedSdkCalls: CapturedSdkCall[] = []
 let capturePhase = 0
 let failingDirs = new Set<string>()
-// Holds the fallback account's answer until the test opens it.
-let personalGate: Promise<void> | undefined
+// Holds one account's answer until the promise settles; a rejection fails the turn.
+let heldAccount: { readonly dir: string; readonly until: Promise<void> } | undefined
 // Accounts that refuse only one model: dir fragment -> SDK model substring.
 let failingModelDirs = new Map<string, string>()
 // Accounts that fail only AFTER streaming some content — the error frame then
@@ -134,7 +134,7 @@ installSdkMock(() => ({
       ? { ...message, session_id: returnedSessionId }
       : message
     return (async function* () {
-      if (personalGate && dir.includes("prof-personal")) await personalGate
+      if (heldAccount && dir.includes(heldAccount.dir)) await heldAccount.until
       const gate = promotionConcurrencyGate
       const tracksPromotion = gate !== null && gate.phase === phase
       if (tracksPromotion) {
@@ -397,8 +397,8 @@ type TestApp = {
   readonly fetch: (request: Request) => Response | Promise<Response>
 }
 
-function createTestApp(): TestApp {
-  const { app } = createProxyServer({ port: 0, host: "127.0.0.1", profiles: PROFILES, defaultProfile: "work" })
+function createTestApp(profiles = PROFILES): TestApp {
+  const { app } = createProxyServer({ port: 0, host: "127.0.0.1", profiles, defaultProfile: "work" })
   return app
 }
 
@@ -945,7 +945,7 @@ describe("priority routing", () => {
     failingDirs.add("prof-work")
     const app = createTestApp()
     let release!: () => void
-    personalGate = new Promise<void>(resolve => { release = resolve })
+    heldAccount = { dir: "prof-personal", until: new Promise<void>(resolve => { release = resolve }) }
     const late = postMessages(app, { model: "claude-sonnet-4-5", content: `late fallback ${stream}`, stream }).then(res => res.text())
     while (!capturedEnvs.some(dir => dir.includes("prof-personal"))) await Bun.sleep(5)
     failingDirs.delete("prof-work")
@@ -953,9 +953,26 @@ describe("priority routing", () => {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ profile: "work" }),
     }))
     release()
-    personalGate = undefined
+    heldAccount = undefined
     expect(await late).toContain("prof-personal")
     expect(await (await post(app, {}, `after late fallback ${stream}`)).text()).toContain("prof-work")
+  }, 30_000)
+
+  it.each([false, true])("on-exhaustion keeps the spent lead when the fallback fails (stream: %p)", async stream => {
+    process.env.MERIDIAN_PRIORITY_FAILBACK = "on-exhaustion"
+    failingDirs.add("prof-work")
+    const app = createTestApp()
+    const until = Promise.reject(new Error("fallback broke"))
+    until.catch(() => {})
+    heldAccount = { dir: "prof-personal", until }
+    const failed = await (await postMessages(app, { model: "claude-sonnet-4-5", content: `fallback breaks ${stream}`, stream })).text()
+    heldAccount = undefined
+    expect(failed).toContain("api_error")
+    failingDirs.delete("prof-work")
+    await app.fetch(new Request("http://localhost/profiles/exhaustion/clear", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ profile: "work" }),
+    }))
+    expect(await (await post(app, {}, `after broken fallback ${stream}`)).text()).toContain("prof-work")
   }, 30_000)
 
   it("logs pool_exhausted when every profile is spent", async () => {
@@ -3047,6 +3064,24 @@ describe("per-model weekly bench", () => {
     const app = createTestApp()
     expect((await attempts(app, "claude-opus-4-1", `opus spent ${stream}`, stream)).at(-1)).toBe("personal")
     expect(await attempts(app, "claude-sonnet-4-5", `sonnet stays ${stream}`, stream)).toEqual(["work"])
+  }, 30_000)
+
+  it.each([false, true])("on-exhaustion keeps a newer healthy lead when an older request ends on a third account (stream: %p)", async stream => {
+    process.env.MERIDIAN_PRIORITY_FAILBACK = "on-exhaustion"
+    process.env.MERIDIAN_PROFILE_ORDER = "work,personal,backup"
+    rateLimitStore.record("personal", { status: "rejected", rateLimitType: "seven_day_opus", utilization: 1, resetsAt: Date.now() + 3 * DAY_MS })
+    failingDirs.add("prof-work")
+    failingModelDirs.set("prof-personal", "opus")
+    const app = createTestApp([...PROFILES, { id: "backup", claudeConfigDir: "/tmp/meridian-test-prof-backup" }])
+    let release!: () => void
+    heldAccount = { dir: "prof-backup", until: new Promise<void>(resolve => { release = resolve }) }
+    const late = postMessages(app, { model: "claude-opus-4-1", content: `third account ${stream}`, stream }).then(res => res.text())
+    while (!capturedEnvs.some(dir => dir.includes("prof-backup"))) await Bun.sleep(5)
+    expect(await (await postMessages(app, { model: "claude-sonnet-4-5", content: `newer lead ${stream}`, stream })).text()).toContain("prof-personal")
+    release()
+    heldAccount = undefined
+    expect(await late).toContain("prof-backup")
+    expect(await attempts(app, "claude-sonnet-4-5", `after third ${stream}`)).toEqual(["personal"])
   }, 30_000)
 
   it("benches a profile only for the refused model, until that model's bucket resets", async () => {
